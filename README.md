@@ -2,15 +2,24 @@
 
 **ARM64 → x86-64 dynamic translation, with an Android Native Bridge plugin.** Written in C++20. The Windows command-line tools can execute small AArch64 programs and supported ELF functions without an Android emulator.
 
-[下载 1.0.0](https://github.com/wenjinglabs/openbridge/releases/tag/v1.0.0) · [Build & test](docs/BUILD.md) · [架构与边界](docs/ARCHITECTURE.md) · [Apache-2.0](LICENSE)
+[下载 1.0.0](https://github.com/wenjinglabs/openbridge/releases/tag/v1.0.0) · [文档导航](docs/README.md) · [构建与测试](docs/BUILD.md) · [更新记录](CHANGELOG.md) · [Apache-2.0](LICENSE)
 
 OpenBridge 让 x86-64 主机执行一部分 ARM64 用户态代码。Windows 版提供两个命令行工具，Android 版提供 `libopenbridge.so`。本仓库只发布转译引擎、Native Bridge 适配层、测试与示例，不包含模拟器、系统镜像、桌面启动器或设备控制服务。
 
 **适用范围**　1.0.0 是首个开发者发行版。使用自制 ARM64 测试库在 Windows x64 和 Android 16 x86_64 上验证。尚未验证通用 APK、游戏、ARM32 或完整系统库兼容性。只运行可信输入，进程内 JIT 不提供安全沙箱。
 
-## ARM64 性能实测
+## OpenBridge 2.0 第一阶段
 
-**本次实测，OpenBridge 的字符串访问和两项 4 KiB 数组读写耗时均低于雷电 Houdini。** 同一台电脑、同一份 ARM64 APK，三项测试在 12 轮中每轮都得到这个结果。下表给出每次调用的中位耗时，单位为纳秒。
+同一台电脑上，两个 Android 16 实例交换插件，累计 40 轮、160 个应用进程。整数加法从 168.08 ns 降至 41.78 ns，256 次整数循环从 498.92 ns 降至 302.06 ns。原生循环为 290.41 ns，**该项吞吐量达到原生的 96.1%**。字符串和两项数组仍只有原生吞吐量的 24%–35%。测试使用[第一阶段源码 9171fb6](https://github.com/wenjinglabs/openbridge/tree/9171fb6b991441265805cc8ce14131aa2f05df26)。下载页的 1.0.0 保持不变。
+
+![OpenBridge 2.0 第一阶段与原生 x86-64 的吞吐量差距](benchmarks/phase1/throughput.svg)
+
+[架构设计](docs/OPENBRIDGE-2.md) · [开发计划与验收记录](docs/OPENBRIDGE-2-PLAN.md) · [测试方法与结论](benchmarks/PHASE1.md) · [原始数据和开关对照](benchmarks/phase1/summary.md)
+
+<details>
+<summary>1.x 历史测试 · 与雷电 Houdini 和 Google 的对照</summary>
+
+**在此前的跨产品实测中，OpenBridge 的字符串访问和两项 4 KiB 数组读写耗时均低于雷电 Houdini。** 同一台电脑、同一份 ARM64 APK，三项测试在 12 轮中每轮都得到这个结果。下表给出每次调用的中位耗时，单位为纳秒。下表环境与 2.0 本地测试不同。
 
 | JNI 操作 | [1.0.0 上轮](https://github.com/wenjinglabs/openbridge/blob/b93d2e3cf24494d07028e079983eac74213ab480/benchmarks/summary.md) | OpenBridge 本轮 | 雷电 Houdini 本轮 | 本轮比雷电少用时 |
 | --- | ---: | ---: | ---: | ---: |
@@ -27,6 +36,8 @@ OpenBridge 让 x86-64 主机执行一部分 ARM64 用户态代码。Windows 版�
 雷电 14 使用 Android 14 和 `libhoudini.so`，OpenBridge 与 Google 的 `libndk_translation.so` 分别运行在 Android 16 的 AOSP 和 Google APIs 镜像上。系统镜像、运行时和虚拟化环境都会影响结果。这些数字无法单独衡量引擎内存，也不能推算游戏帧率、应用启动速度或兼容性。
 
 [测试方法与复现步骤](benchmarks/README.md) · [完整数据与原生 x86-64 对照](benchmarks/summary.md) · [原始记录](benchmarks/results.json)
+
+</details>
 
 ## 一分钟验证
 

@@ -1,4 +1,13 @@
-# OpenBridge 1.0.0
+# OpenBridge changelog
+
+## Unreleased · 2.0 Phase 1
+
+- Precompute short JNI argument layouts and bootstrap class indexes. Keep checked reference handling and the general ABI path.
+- Compile eligible integer functions and bounded loops to register-only entries. Preserve exact instruction budgets and per-process statistics.
+- Protect trampoline lifetimes during calls, reentry and unload. Add host and Android regression tests.
+- Publish the [design](docs/OPENBRIDGE-2.md), [plan](docs/OPENBRIDGE-2-PLAN.md) and [paired Android results](benchmarks/PHASE1.md) for [9171fb6](https://github.com/wenjinglabs/openbridge/tree/9171fb6b991441265805cc8ce14131aa2f05df26).
+
+## 1.0.0
 
 First public developer release.
 

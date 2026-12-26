@@ -1,4 +1,12 @@
-# Building and testing OpenBridge 1.0.0
+# Building and testing OpenBridge
+
+The development branch includes the [2.0 Phase 1 changes](../benchmarks/PHASE1.md). The 1.0.0 release files are unchanged. Use a separate build directory per variant, or run [build-phase1.ps1](../benchmarks/build-phase1.ps1) after preparing the ART header. CMake remembers options in each build tree.
+
+| CMake option | Default | Scope |
+| --- | --- | --- |
+| `OPENBRIDGE_JIT_LEAVES` | ON | Eligible bounded integer functions in eager, journaled GuestProcess instances |
+| `OPENBRIDGE_JNI_GENERAL` | ON | Precomputed integer and reference arguments for ART |
+| `OPENBRIDGE_PROFILE_ART` | OFF | Diagnostic samples on stderr. Keep disabled for performance measurements |
 
 ## Windows host
 
@@ -54,7 +62,7 @@ adb -s $serial shell "cd $dir && chmod 700 ob-art-test && ./ob-art-test $dir/lib
 adb -s $serial shell "cd $dir && rm -f ob-art-test libopenbridge.so arm64-v8a/libobcritical.so && rmdir arm64-v8a && cd .. && rmdir $dir"
 ```
 
-Look for `PASS: NativeBridgeItf v8`. The test exercises namespace callbacks, critical calls, 1,200 worker calls, stale handles and library reload. Loading Android applications requires a compatible OS image integrated with Native Bridge. The distribution does not modify system images.
+Look for `PASS: NativeBridgeItf v8`. The test exercises namespace callbacks, critical calls, 1,200 worker calls, stale handles and library reload. The Phase 1 fixture also checks regular JNI arguments, object tokens, reentry and unload during a live callback. Build the guest fixture and test executable from the same checkout. Loading Android applications requires a compatible OS image integrated with Native Bridge. The distribution does not modify system images.
 
 ## Reporting results
 

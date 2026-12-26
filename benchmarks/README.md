@@ -1,4 +1,6 @@
-# ARM64 JNI 测试方法
+# 1.x ARM64 JNI 跨产品测试方法
+
+OpenBridge 2.0 使用同机原生对照和插件交换，参见[第一阶段测试](PHASE1.md)。下面保留原来的跨产品测量，便于复核。
 
 [对比图](comparison.svg) · [中位数与四分位数](summary.md) · [原始数据](results.json) · [测试工作负载](android/work.c)
 
