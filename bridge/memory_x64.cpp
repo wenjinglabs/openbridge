@@ -95,6 +95,17 @@ U64 NativeFunction::transform_pairs(Machine* s, const Program::Instruction* p, U
     return (size / 32 - 1) * 8;
 }
 
+std::size_t NativeFunction::Window::slot(unsigned rn, unsigned bytes) noexcept {
+#ifdef OB_DISABLE_JIT_LOANS
+    (void)bytes;
+    return rn % count;
+#else
+    // A 64-bit JNI table fetch and a narrower payload access frequently
+    // reuse the same base register. Keep the two working sets separate.
+    return rn % half + (bytes < 8 ? 0 : half);
+#endif
+}
+
 void NativeFunction::select_window(Machine& s, Span& w, U64 address) noexcept {
     if (address - data_base < region_size) {
         w.base = data_base;
@@ -123,14 +134,25 @@ U64 NativeFunction::checked_memory(Machine* state, Window* window, Word site) no
     } else {
         if (op.rn != 31) {
             const auto base = state->x[op.rn];
-            auto& span = window->spans[Window::slot(op.rn)];
+            auto& span = window->spans[Window::slot(op.rn, op.width * (op.mem.pair ? 2 : 1))];
             const auto address = op.mem.post ? base : Program::updated_address(*state, op, base);
 #ifndef OB_DISABLE_JIT_LOANS
             // Compilers often copy a returned pointer to a post-indexed
             // iterator. Seed its slot, but perform this access via slow().
             if (window->loan.readable && address - window->loan.base < window->loan.readable)
                 span = window->loan;
-            else
+            else if (address - stack_base < region_size) {
+                // A frame pointer or iterator can address the stack too.
+                // Only the suffix already scheduled for erasure may be
+                // written without updating stack_floor through Machine::write.
+                if (address - stack_base >= state->stack_floor) {
+                    const auto floor = state->stack_floor;
+                    const auto size = region_size - floor;
+                    span = {stack_base + floor, size, size, state->stack.data() + floor};
+                } else {
+                    span = {stack_base, region_size, 0, state->stack.data()};
+                }
+            } else
 #endif
             if (!state->heap.blocks_.empty()) select_window(*state, span, address);
         }
@@ -180,7 +202,7 @@ std::size_t NativeFunction::emit_memory(std::vector<Byte>& out, const Program::I
         if (adjust < 128 || U64(0) - adjust <= 128) bytes({0x48, 0x83, 0xc0, Byte(adjust)});
         else { bytes({0x48, 0x05}); imm(adjust); }
     }
-    const auto slot = Window::slot(op.rn) * sizeof(Span) - Window::center;
+    const auto slot = Window::slot(op.rn, total) * sizeof(Span) - Window::center;
     if (stack) {
         bytes({0x48, 0x3d}); imm(region_size - total);
         miss(0x77); // unsigned offset must cover both registers

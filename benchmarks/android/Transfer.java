@@ -18,6 +18,7 @@ public final class Transfer {
     private static native int badRange(String s, byte[] a, boolean text);
     private static native int hold(String s);
     private static native int reject(String s, int mode);
+    private static native int borrowBatch(byte[] a);
 
     private static final int[] SIZES = {0, 1, 15, 16, 31, 32, 4095, 4096, 4097, 16383, 16384, 16385, 65536};
     private static final String[] NAMES = {"chars", "utf", "text", "region", "read", "write", "repeat", "scan", "ascii"};
@@ -116,6 +117,8 @@ public final class Transfer {
         String late = "x".repeat(65535) + "汉";
         check(hold(late) == 2 * expectedText(late, false) && scan(late) == late.hashCode());
         if (negative) {
+            byte[] batch = new byte[65536];
+            check(borrowBatch(batch) == 12 && batch[0] == 0);
             for (int mode = 0; mode < 3; ++mode) {
                 try {
                     reject(longText, mode);

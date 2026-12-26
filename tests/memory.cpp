@@ -277,6 +277,48 @@ void loan_windows() {
     }
 }
 
+void stack_iterators() {
+    // LDR X1,[X9] fills a non-SP slot. A subsequent STR through that
+    // iterator must still lower stack_floor for a write below the old floor.
+    for (const auto store : {0xf9000122u, 0xf81f8122u, 0xf9000522u}) {
+        const Word ops[] = {0xf9400121, store, ret};
+        Execution code;
+        code.add(ops, text_base);
+        code.compile();
+        for (const auto floor : {0u, 32u, 40u, 64u, 16384u}) {
+            for (const auto offset : {0u, 32u, 40u, 16376u}) {
+                for (const bool reserved : {false, true}) {
+                    Machine m;
+                    m.stack_floor = floor;
+                    m.x[9] = stack_base + offset;
+                    m.x[2] = 0xaabbccdd;
+                    if (reserved) m.exclusive = {m.x[9], 8};
+                    Machine expected(m);
+                    code.interpret(expected);
+                    code.run(m);
+                    check(m == expected, "stack iterator bounds, erasure floor or reservation");
+                }
+            }
+        }
+    }
+    // Narrow accesses use the cached suffix. The second store can extend
+    // below that suffix, and must then go through the checked path.
+    const Word narrow[] = {0x39400121, 0x39000122, 0x381ff122, ret};
+    Execution code;
+    code.add(narrow, text_base);
+    code.compile();
+    for (const auto floor : {0u, 1u, 2u, 16384u}) {
+        Machine s;
+        s.x[9] = stack_base + 1;
+        s.x[2] = 91;
+        s.stack_floor = floor;
+        Machine expected(s);
+        code.interpret(expected);
+        code.run(s);
+        check(s == expected && !s.stack_floor && s.stack[0] == 91 && s.stack[1] == 91, "narrow stack window");
+    }
+}
+
 void transactions() {
     // Alternate between a preexisting allocation (journaled), a new one,
     // and the input buffer. Store through SP and frame pointer too.
@@ -340,6 +382,7 @@ void test_memory() {
     windows();
     vector_loops();
     loan_windows();
+    stack_iterators();
     transactions();
     std::cout << "PASS: " << count << " memory comparisons, stack, reservations, heap/loan windows and rollback\n";
 }

@@ -233,7 +233,6 @@ class JniCall final : public GuestServices {
     U64 string_data(Machine& s, bool utf, bool region, bool size_only = false, U64 char_tag = 'T') {
         const auto str = cast<jstring>(s.x[1], "java/lang/String");
         const jsize length = length_of(s.x[1], str);
-        if (size_only && !utf) return length;
         const jsize start = region ? static_cast<jsize>(s.x[2]) : 0;
         const jsize count = region ? static_cast<jsize>(s.x[3]) : length;
         if (start < 0 || count < 0 || start > length || count > length - start) {
@@ -721,7 +720,9 @@ public:
                 break;
             case offsetof(JNINativeInterface, NewString): value = new_string(state, false); break;
             case offsetof(JNINativeInterface, NewStringUTF): value = new_string(state, true); break;
-            case offsetof(JNINativeInterface, GetStringLength): value = string_data(state, false, false, true); break;
+            case offsetof(JNINativeInterface, GetStringLength):
+                value = length_of(state.x[1], cast<jstring>(state.x[1], "java/lang/String"));
+                break;
             case offsetof(JNINativeInterface, GetStringUTFLength): value = string_data(state, true, false, true); break;
             case offsetof(JNINativeInterface, GetStringRegion): value = string_data(state, false, true); break;
             case offsetof(JNINativeInterface, GetStringUTFRegion): value = string_data(state, true, true); break;

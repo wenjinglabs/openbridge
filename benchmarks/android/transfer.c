@@ -126,3 +126,18 @@ METHOD(reject)(JNIEnv *e, jclass cls, jstring s, jint mode) {
     }
     return 0;
 }
+
+// The bridge promises distinct virtual addresses even after a release.
+// Cross the invocation's local range and verify the overflow allocator too.
+METHOD(borrowBatch)(JNIEnv *e, jclass cls, jbyteArray a) {
+    uintptr_t seen[12];
+    for (unsigned i = 0; i < 12; ++i) {
+        jbyte *p = (*e)->GetByteArrayElements(e, a, NULL);
+        if (!p) return -1;
+        seen[i] = (uintptr_t)p;
+        p[0] = (jbyte)(i + 1);
+        (*e)->ReleaseByteArrayElements(e, a, p, JNI_ABORT);
+        for (unsigned j = 0; j < i; ++j) if (seen[j] == seen[i]) return -2;
+    }
+    return 12;
+}

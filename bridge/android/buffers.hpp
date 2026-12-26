@@ -52,11 +52,23 @@ class Buffers {
         if (id >= (U64(1) << 40)) throw AbiError("JNI reference space exhausted");
         return id;
     }
-    static U64 next_address(std::size_t bytes) {
+    U64 next_address(std::size_t bytes) {
         // Addresses are coordinates in Machine, not host allocations.
         // Leave a gap between loans and never issue the same range twice.
-        static std::atomic<U64> cursor{GuestServices::loan_begin};
+        constexpr U64 per_call = U64(1) << 19;
+        constexpr U64 overflow = GuestServices::loan_begin + (U64(1) << 40) * per_call;
+        static_assert(overflow < GuestServices::loan_end);
+        static std::atomic<U64> cursor{overflow};
         const U64 stride = ((bytes + 15) & ~U64(15)) + 16;
+#ifndef OB_DISABLE_JNI_BUFFERS
+        // The same unique call ID used by local references partitions the
+        // lower half of the address space. Only spills need another atomic.
+        if (stride <= per_call - issued_bytes_) {
+            const U64 address = GuestServices::loan_begin + id_ * per_call + issued_bytes_;
+            issued_bytes_ += stride;
+            return address;
+        }
+#endif
         U64 next = cursor.load(std::memory_order_relaxed);
         do {
             if (next > GuestServices::loan_end - stride) throw AbiError("JNI buffer space exhausted");
@@ -64,6 +76,9 @@ class Buffers {
         return next;
     }
     const U64 id_ = next_id();
+#ifndef OB_DISABLE_JNI_BUFFERS
+    U64 issued_bytes_ = 0;
+#endif
     std::size_t live_bytes_ = 0;
     std::vector<Byte>& spare_;
     std::size_t& loan_region_;

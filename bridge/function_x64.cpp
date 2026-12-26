@@ -804,16 +804,16 @@ void NativeFunction::run_region(Machine& s, const GuestServices* services) const
         // A JNI loan may disappear at the next service call. Reacquire its
         // backing only for this dispatch, after any vector reallocations.
         window.loan.readable = 0;
-        if (services && services->loan_region < s.regions.size()) {
+        if (s.x[0] - GuestServices::loan_begin < GuestServices::loan_end - GuestServices::loan_begin &&
+            services && services->loan_region < s.regions.size()) {
             const auto i = services->loan_region;
             const auto& loan = s.regions[i];
             const auto view = loan.view();
             const auto size = view.size();
-            if (loan.base == s.x[0] && loan.base >= GuestServices::loan_begin &&
-                loan.base < GuestServices::loan_end && size <= GuestServices::loan_end - loan.base &&
+            if (loan.base == s.x[0] && size <= GuestServices::loan_end - loan.base &&
                 size && !loan.relro_end && (!s.journal || s.journal->temporary(i))) {
                 window.loan = {loan.base, size, loan.can_write() ? size : 0, view.data()};
-                window.spans[Window::slot(0)] = window.loan;
+                std::fill_n(window.spans.begin(), Window::half, window.loan);
             }
         }
 #endif

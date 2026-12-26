@@ -258,7 +258,8 @@ private:
         // midpoint. Separate bases keep interleaved buffers resident.
         static constexpr std::size_t count = 8;
         static constexpr std::size_t center = sizeof(Span) * count / 2;
-        static constexpr std::size_t slot(unsigned rn) { return rn % count; }
+        static constexpr std::size_t half = count / 2;
+        static std::size_t slot(unsigned rn, unsigned bytes) noexcept;
         std::array<Span, count> spans;
         const Program* program;
         FpControl* fp;
