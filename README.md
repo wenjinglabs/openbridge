@@ -8,6 +8,18 @@ OpenBridge 让 x86-64 主机执行一部分 ARM64 用户态代码。Windows 版�
 
 **适用范围**　1.0.0 是首个开发者发行版。使用自制 ARM64 测试库在 Windows x64 和 Android 16 x86_64 上验证。尚未验证通用 APK、游戏、ARM32 或完整系统库兼容性。只运行可信输入，进程内 JIT 不提供安全沙箱。
 
+## ARM64 性能实测
+
+同一台电脑、同一个 ARM64 测试 APK，每组跑 12 轮。**OpenBridge 在整数加法和位运算上耗时最低，雷电在字符串和数组操作上更快。** 其中两项 4 KiB 数组读写是 OpenBridge 最明显的短板，单次耗时约为雷电的 7.7–7.8 倍。
+
+![三组 ARM64 JNI 测试的中位数。整数加法每次耗时依次为 170、185、352 纳秒，4 KiB 字节数组读写为 3669、471、624 纳秒。](benchmarks/comparison.svg)
+
+**读图方式**　每行从零开始，横向比较，越短越好。前五行是每次 JNI 调用的耗时，最后两行是加载测试库并首次调用的耗时、测试结束时整个应用进程的内存占用（PSS）。
+
+雷电 14 使用 Android 14 和 `libhoudini.so`，OpenBridge 与 Google 的 `libndk_translation.so` 分别运行在 Android 16 的 AOSP 和 Google APIs 镜像上。系统镜像、运行时和虚拟化环境都会影响结果。这些数字无法单独衡量引擎内存，也不能推算游戏帧率、应用启动速度或兼容性。
+
+[测试方法与复现步骤](benchmarks/README.md) · [完整数据与原生 x86-64 对照](benchmarks/summary.md) · [原始记录](benchmarks/results.json)
+
 ## 一分钟验证
 
 下载 `OpenBridge-1.0.0-windows-x64.zip`，解压后在该目录打开 PowerShell。需要 x64 Visual C++ 运行库。可先用 `Get-FileHash` 和发行页的 `SHA256SUMS.txt` 核对文件。

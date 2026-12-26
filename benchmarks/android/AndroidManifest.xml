@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="dev.openbridge.bench.ABI_ID" android:versionCode="1">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
+    <application android:label="OpenBridge bench" android:allowBackup="false"
+                 android:extractNativeLibs="true" android:debuggable="false"/>
+    <instrumentation android:name="ob.Driver" android:targetPackage="dev.openbridge.bench.ABI_ID"/>
+</manifest>

@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 824" width="1080" height="824" role="img">
+<title>ARM64 JNI benchmark on three Android configurations</title>
+<desc>Lower is better. Bars start at zero and use a separate scale per row. The final rows cover load time and total test process memory.</desc>
+<rect width="1080" height="824" rx="20" fill="#F7F9FC"/>
+<text x="32" y="49" fill="#14273C" font-size="34" font-family="Arial, Helvetica, sans-serif" font-weight="700">ARM64 on x86-64</text>
+<text x="32" y="82" fill="#4C6076" font-size="21" font-family="Arial, Helvetica, sans-serif" font-weight="400">JNI microbenchmarks   /   12 rounds   /   Median   /   Lower is better</text>
+<rect x="30" y="104" width="1020.00" height="1" rx="0" fill="#CED8E3"/>
+<text x="32" y="147" fill="#14273C" font-size="22" font-family="Arial, Helvetica, sans-serif" font-weight="700">Workload</text>
+<text x="32" y="175" fill="#4C6076" font-size="18" font-family="Arial, Helvetica, sans-serif" font-weight="400">Per-call latency</text>
+<text x="308" y="147" fill="#007464" font-size="24" font-family="Arial, Helvetica, sans-serif" font-weight="700">OpenBridge 1.0</text>
+<text x="308" y="175" fill="#4C6076" font-size="16" font-family="Arial, Helvetica, sans-serif" font-weight="400">AOSP · Android 16</text>
+<text x="563" y="147" fill="#AE4B10" font-size="24" font-family="Arial, Helvetica, sans-serif" font-weight="700">LDPlayer 14</text>
+<text x="563" y="175" fill="#4C6076" font-size="16" font-family="Arial, Helvetica, sans-serif" font-weight="400">libhoudini · Android 14</text>
+<text x="818" y="147" fill="#3D56B6" font-size="24" font-family="Arial, Helvetica, sans-serif" font-weight="700">Google APIs</text>
+<text x="818" y="175" fill="#4C6076" font-size="16" font-family="Arial, Helvetica, sans-serif" font-weight="400">libndk_translation · Android 16</text>
+<rect x="15" y="197" width="1050.00" height="74" rx="10" fill="#FFFFFF"/>
+<text x="32" y="231" fill="#14273C" font-size="23" font-family="Arial, Helvetica, sans-serif" font-weight="700">Integer add</text>
+<text x="32" y="255" fill="#4C6076" font-size="18" font-family="Arial, Helvetica, sans-serif" font-weight="400">ns/call</text>
+<text x="308" y="233" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">170</text>
+<rect x="308" y="245" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="308" y="245" width="103.82" height="10" rx="2" fill="#007464"/>
+<text x="563" y="233" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">185</text>
+<rect x="563" y="245" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="563" y="245" width="113.42" height="10" rx="2" fill="#AE4B10"/>
+<text x="818" y="233" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">352</text>
+<rect x="818" y="245" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="818" y="245" width="215.00" height="10" rx="2" fill="#3D56B6"/>
+<text x="32" y="307" fill="#14273C" font-size="23" font-family="Arial, Helvetica, sans-serif" font-weight="700">Xorshift × 256</text>
+<text x="32" y="331" fill="#4C6076" font-size="18" font-family="Arial, Helvetica, sans-serif" font-weight="400">ns/call</text>
+<text x="308" y="309" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">498</text>
+<rect x="308" y="321" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="308" y="321" width="171.11" height="10" rx="2" fill="#007464"/>
+<text x="563" y="309" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">530</text>
+<rect x="563" y="321" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="563" y="321" width="182.00" height="10" rx="2" fill="#AE4B10"/>
+<text x="818" y="309" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">626</text>
+<rect x="818" y="321" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="818" y="321" width="215.00" height="10" rx="2" fill="#3D56B6"/>
+<rect x="15" y="349" width="1050.00" height="74" rx="10" fill="#FFFFFF"/>
+<text x="32" y="383" fill="#14273C" font-size="23" font-family="Arial, Helvetica, sans-serif" font-weight="700">String access</text>
+<text x="32" y="407" fill="#4C6076" font-size="18" font-family="Arial, Helvetica, sans-serif" font-weight="400">ns/call</text>
+<text x="308" y="385" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">599</text>
+<rect x="308" y="397" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="308" y="397" width="200.63" height="10" rx="2" fill="#007464"/>
+<text x="563" y="385" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">377</text>
+<rect x="563" y="397" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="563" y="397" width="126.09" height="10" rx="2" fill="#AE4B10"/>
+<text x="818" y="385" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">642</text>
+<rect x="818" y="397" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="818" y="397" width="215.00" height="10" rx="2" fill="#3D56B6"/>
+<text x="32" y="459" fill="#14273C" font-size="23" font-family="Arial, Helvetica, sans-serif" font-weight="700">4 KiB bytes</text>
+<text x="32" y="483" fill="#4C6076" font-size="18" font-family="Arial, Helvetica, sans-serif" font-weight="400">ns/call</text>
+<text x="308" y="461" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">3,669</text>
+<rect x="308" y="473" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="308" y="473" width="215.00" height="10" rx="2" fill="#007464"/>
+<text x="563" y="461" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">471</text>
+<rect x="563" y="473" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="563" y="473" width="27.59" height="10" rx="2" fill="#AE4B10"/>
+<text x="818" y="461" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">624</text>
+<rect x="818" y="473" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="818" y="473" width="36.55" height="10" rx="2" fill="#3D56B6"/>
+<rect x="15" y="501" width="1050.00" height="74" rx="10" fill="#FFFFFF"/>
+<text x="32" y="535" fill="#14273C" font-size="23" font-family="Arial, Helvetica, sans-serif" font-weight="700">4 KiB floats</text>
+<text x="32" y="559" fill="#4C6076" font-size="18" font-family="Arial, Helvetica, sans-serif" font-weight="400">ns/call</text>
+<text x="308" y="537" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">3,711</text>
+<rect x="308" y="549" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="308" y="549" width="215.00" height="10" rx="2" fill="#007464"/>
+<text x="563" y="537" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">482</text>
+<rect x="563" y="549" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="563" y="549" width="27.90" height="10" rx="2" fill="#AE4B10"/>
+<text x="818" y="537" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">616</text>
+<rect x="818" y="549" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="818" y="549" width="35.70" height="10" rx="2" fill="#3D56B6"/>
+<rect x="15" y="577" width="1050.00" height="161" rx="12" fill="#E9EFF6"/>
+<text x="32" y="619" fill="#14273C" font-size="23" font-family="Arial, Helvetica, sans-serif" font-weight="700">Load + first JNI</text>
+<text x="32" y="643" fill="#4C6076" font-size="18" font-family="Arial, Helvetica, sans-serif" font-weight="400">ms</text>
+<text x="308" y="621" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">0.40</text>
+<rect x="308" y="633" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="308" y="633" width="3.61" height="10" rx="2" fill="#007464"/>
+<text x="563" y="621" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">23.22</text>
+<rect x="563" y="633" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="563" y="633" width="210.73" height="10" rx="2" fill="#AE4B10"/>
+<text x="818" y="621" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">23.69</text>
+<rect x="818" y="633" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="818" y="633" width="215.00" height="10" rx="2" fill="#3D56B6"/>
+<text x="32" y="695" fill="#14273C" font-size="23" font-family="Arial, Helvetica, sans-serif" font-weight="700">Process PSS</text>
+<text x="32" y="719" fill="#4C6076" font-size="18" font-family="Arial, Helvetica, sans-serif" font-weight="400">MiB</text>
+<text x="308" y="697" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">6.18</text>
+<rect x="308" y="709" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="308" y="709" width="31.11" height="10" rx="2" fill="#007464"/>
+<text x="563" y="697" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">42.70</text>
+<rect x="563" y="709" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="563" y="709" width="215.00" height="10" rx="2" fill="#AE4B10"/>
+<text x="818" y="697" fill="#14273C" font-size="27" font-family="Arial, Helvetica, sans-serif" font-weight="700">16.82</text>
+<rect x="818" y="709" width="215.00" height="10" rx="3" fill="#D8E1EB"/>
+<rect x="818" y="709" width="84.69" height="10" rx="2" fill="#3D56B6"/>
+<text x="32" y="776" fill="#4C6076" font-size="19" font-family="Arial, Helvetica, sans-serif" font-weight="400">Compare bars within each row. Each scale runs from zero to that row’s highest value.</text>
+<text x="32" y="805" fill="#4C6076" font-size="18" font-family="Arial, Helvetica, sans-serif" font-weight="400">Different Android images. PSS covers the entire test process. No game or FPS measurements.</text>
+</svg>
