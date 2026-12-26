@@ -1,12 +1,19 @@
 # Building and testing OpenBridge
 
-The development branch includes the [2.0 Phase 1 changes](../benchmarks/PHASE1.md). The 1.0.0 release files are unchanged. Use a separate build directory per variant, or run [build-phase1.ps1](../benchmarks/build-phase1.ps1) after preparing the ART header. CMake remembers options in each build tree.
+The development branch includes [Phase 1](../benchmarks/PHASE1.md) and [Phase 2](../benchmarks/PHASE2.md) of OpenBridge 2.0. The 1.0.0 release files are unchanged. CMake remembers options in each build tree. Use a separate directory per variant or use [build-phase2.ps1](../benchmarks/build-phase2.ps1) after preparing the ART header.
 
 | CMake option | Default | Scope |
 | --- | --- | --- |
 | `OPENBRIDGE_JIT_LEAVES` | ON | Eligible bounded integer functions in eager, journaled GuestProcess instances |
 | `OPENBRIDGE_JNI_GENERAL` | ON | Precomputed integer and reference arguments for ART |
+| `OPENBRIDGE_JIT_LOANS` | ON | Checked windows for temporary JNI mappings and stack iterators, with separate slots for narrow and wide accesses |
+| `OPENBRIDGE_JIT_LAZY_FP` | ON | Delay the MXCSR switch until a block needs guest FP controls in mixed code |
+| `OPENBRIDGE_JNI_TEXT` | ON | Direct aligned UTF-16 region copies and modified UTF-8 sizing and encoding |
+| `OPENBRIDGE_JNI_BUFFERS` | ON | Per-call guest address ranges and one reusable buffer of at most 128 KiB per library |
+| `OPENBRIDGE_JNI_CHAR_LEASES` | ON | Temporary read-only ART views for eligible long UTF-16 strings |
 | `OPENBRIDGE_PROFILE_ART` | OFF | Diagnostic samples on stderr. Keep disabled for performance measurements |
+
+The Phase 2 `fallback` build disables the five new options together. It retains the shared changes to memory ownership and the Phase 1 optimizations. Use the [Phase 1 checkout](https://github.com/wenjinglabs/openbridge/tree/9171fb6b991441265805cc8ce14131aa2f05df26) for the actual baseline.
 
 ## Windows host
 

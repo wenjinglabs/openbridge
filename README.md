@@ -8,18 +8,22 @@ OpenBridge 让 x86-64 主机执行一部分 ARM64 用户态代码。Windows 版�
 
 **适用范围**　1.0.0 是首个开发者发行版。使用自制 ARM64 测试库在 Windows x64 和 Android 16 x86_64 上验证。尚未验证通用 APK、游戏、ARM32 或完整系统库兼容性。只运行可信输入，进程内 JIT 不提供安全沙箱。
 
-## OpenBridge 2.0 第一阶段
+## OpenBridge 2.0 第二阶段
 
-同一台电脑上，两个 Android 16 实例交换插件，累计 40 轮、160 个应用进程。整数加法从 168.08 ns 降至 41.78 ns，256 次整数循环从 498.92 ns 降至 302.06 ns。原生循环为 290.41 ns，**该项吞吐量达到原生的 96.1%**。字符串和两项数组仍只有原生吞吐量的 24%–35%。测试使用[第一阶段源码 9171fb6](https://github.com/wenjinglabs/openbridge/tree/9171fb6b991441265805cc8ce14131aa2f05df26)。下载页的 1.0.0 保持不变。
+**短字符串访问耗时下降 41.6%，两项 4 KiB 数组读写分别下降 14.5% 和 8.2%。** 在两台 Android 16 实例间交换[第一阶段](https://github.com/wenjinglabs/openbridge/tree/9171fb6b991441265805cc8ce14131aa2f05df26)与[第二阶段](https://github.com/wenjinglabs/openbridge/tree/205082fce46c7bd16024cc081c9311325ea64900)插件，跑了 40 轮、160 个应用进程。每项都有同源 x86-64 对照。整数循环达到原生吞吐的 **96.3%**，短字符串和两种数组仍为 **38.1%–42.3%**。
 
-![OpenBridge 2.0 第一阶段与原生 x86-64 的吞吐量差距](benchmarks/phase1/throughput.svg)
+![五项 JNI 测试的原生吞吐占比。第二阶段的整数加法为 36.0%，整数循环为 96.3%，短字符串为 42.3%，字节数组为 39.1%，浮点数组为 38.1%。](benchmarks/phase2/throughput.svg)
 
-[架构设计](docs/OPENBRIDGE-2.md) · [开发计划与验收记录](docs/OPENBRIDGE-2-PLAN.md) · [测试方法与结论](benchmarks/PHASE1.md) · [原始数据和开关对照](benchmarks/phase1/summary.md)
+上图的字符串测试只读长度和首尾码元。另测遍历 4,096 个 UTF-16 码元的滚动哈希，耗时从 39.43 µs 降到 4.30 µs，原生为 2.80 µs。[104 种传输组合和复测结果](benchmarks/phase2/transfers.md)也保留了变慢的项目。
+
+插件增大 7,376 字节。测试结束时应用进程 PSS 中位数增加 82 KiB。以上均为 JNI 微基准，无法推算游戏帧率或整机性能。**下载页的 1.0.0 保持不变。**
+
+[测试方法与结论](benchmarks/PHASE2.md) · [原始数据和开关对照](benchmarks/phase2/summary.md) · [正确性验证](benchmarks/phase2/validation.md) · [第一阶段报告](benchmarks/PHASE1.md) · [架构设计](docs/OPENBRIDGE-2.md) · [开发计划](docs/OPENBRIDGE-2-PLAN.md)
 
 <details>
 <summary>1.x 历史测试 · 与雷电 Houdini 和 Google 的对照</summary>
 
-**在此前的跨产品实测中，OpenBridge 的字符串访问和两项 4 KiB 数组读写耗时均低于雷电 Houdini。** 同一台电脑、同一份 ARM64 APK，三项测试在 12 轮中每轮都得到这个结果。下表给出每次调用的中位耗时，单位为纳秒。下表环境与 2.0 本地测试不同。
+**在此前的跨产品实测中，OpenBridge 的字符串访问和两项 4 KiB 数组读写耗时均低于雷电 Houdini。** 同一台电脑、同一份 ARM64 APK，三项测试在 12 轮中每轮都得到这个结果。下表给出每次调用的中位耗时，单位为纳秒。这组测试与 2.0 使用的环境不同。
 
 | JNI 操作 | [1.0.0 上轮](https://github.com/wenjinglabs/openbridge/blob/b93d2e3cf24494d07028e079983eac74213ab480/benchmarks/summary.md) | OpenBridge 本轮 | 雷电 Houdini 本轮 | 本轮比雷电少用时 |
 | --- | ---: | ---: | ---: | ---: |
