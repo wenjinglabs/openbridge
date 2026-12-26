@@ -60,32 +60,41 @@ class Buffers {
     }
     const U64 id_ = next_id();
     std::size_t live_bytes_ = 0;
+    std::vector<Byte>& spare_;
+    Loan first_{};
     std::vector<Loan> loans_;
 public:
+    explicit Buffers(std::vector<Byte>& spare) : spare_(spare) {}
     U64 reference_base() const { return 0x7000000000000000ULL + (id_ << 16); }
 
     template<class Fill>
     U64 borrow_into(Machine& s, U64 type, bool writable, std::size_t length, Fill fill) {
         const std::size_t bytes = std::max<std::size_t>(1, length);
-        auto slot = std::find_if(loans_.begin(), loans_.end(), [](const auto& loan) { return !loan.address; });
-        if (bytes > max_transfer || live_bytes_ + bytes > 2 * max_transfer ||
-            (slot == loans_.end() && loans_.size() >= 64))
+        if (bytes > max_transfer || live_bytes_ + bytes > 2 * max_transfer)
             throw AbiError("JNI temporary buffer limit");
+        Loan* slot = &first_;
+        if (slot->address) {
+            const auto free = std::find_if(loans_.begin(), loans_.end(), [](const auto& loan) { return !loan.address; });
+            if (free == loans_.end() && loans_.size() >= 63) throw AbiError("JNI temporary buffer limit");
+            slot = free == loans_.end() ? &loans_.emplace_back() : &*free;
+        }
         const U64 address = next_address(bytes);
-        Region region{address, writable, std::vector<Byte>(bytes)};
+        Region region{address, writable, {}};
+        if (bytes <= spare_.capacity()) region.bytes.swap(spare_);
+        region.bytes.resize(bytes);
         if (!fill(std::span<Byte>(region.bytes).first(length))) return 0;
         if (s.x[2]) {
             constexpr jboolean copied = JNI_TRUE;
             jni_copy_out(s, s.x[2], &copied, sizeof(copied));
         }
-        if (slot == loans_.end()) {
-            loans_.push_back({s.x[1], type, address, s.regions.size(), length});
+        if (!slot->ref) {
+            slot->region = s.regions.size();
             s.regions.push_back(std::move(region));
         } else {
             // Never renumber an outstanding loan or a parent call's mappings.
             s.regions.at(slot->region) = std::move(region);
-            *slot = {s.x[1], type, address, slot->region, length};
         }
+        *slot = {s.x[1], type, address, slot->region, length};
         live_bytes_ += bytes;
         return address;
     }
@@ -98,17 +107,27 @@ public:
     }
 
     template<typename F> void release(Machine& s, U64 type, bool array, F copy_back) {
-        const auto it = std::find_if(loans_.begin(), loans_.end(), [&](const auto& loan) {
+        const auto matches = [&](const auto& loan) {
             return loan.address && loan.ref == s.x[1] && loan.type == type && loan.address == s.x[2];
-        });
-        if (it == loans_.end()) throw AbiError("unknown or mismatched JNI buffer");
+        };
+        auto* it = &first_;
+        if (!matches(first_)) {
+            const auto found = std::find_if(loans_.begin(), loans_.end(), matches);
+            if (found == loans_.end()) throw AbiError("unknown or mismatched JNI buffer");
+            it = &*found;
+        }
         const jint mode = array ? static_cast<jint>(s.x[3]) : JNI_ABORT;
         if (mode && mode != JNI_COMMIT && mode != JNI_ABORT) throw AbiError("invalid array release mode");
         auto& region = s.regions.at(it->region);
         if (mode != JNI_ABORT) copy_back(region.view().first(it->bytes));
         if (mode == JNI_COMMIT) return;
         live_bytes_ -= region.bytes.size();
-        std::vector<Byte>{}.swap(region.bytes);
+        if (region.bytes.capacity() <= 4096 && region.bytes.capacity() > spare_.capacity()) {
+            region.bytes.clear();
+            region.bytes.swap(spare_);
+        } else {
+            std::vector<Byte>{}.swap(region.bytes);
+        }
         it->address = 0;
     }
 };

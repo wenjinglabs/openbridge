@@ -190,6 +190,7 @@ private:
     void interpret_region(Machine& state, std::size_t limit = SIZE_MAX) const;
 };
 
+struct GuestServices;
 class NativeFunction {
 public:
     static constexpr unsigned max_block = 64;
@@ -205,12 +206,12 @@ public:
     std::size_t mapped_size() const { return executable_.mapped_size(); }
 private:
     friend class Execution;
-    void run_region(Machine& state) const;
+    void run_region(Machine& state, const GuestServices* services = nullptr) const;
     // A window is local to one dispatch into immutable guest code. No host
     // pointer survives a service call, allocation or image change.
     struct Span {
         U64 base, readable, writable;
-        Byte* data;
+        const Byte* data;
     };
     struct Window {
         // All fields are addressable with signed-byte offsets from the
@@ -224,6 +225,10 @@ private:
     static void select_window(Machine& state, Span& span, U64 address) noexcept;
     // Zero for success, or one plus the block's unused instruction count.
     static U64 checked_memory(Machine* state, Window* window, Word site) noexcept;
+    using VectorLoop = U64 (*)(Machine*, const Program::Instruction*, U64) noexcept;
+    static VectorLoop vector_loop(const Program::Instruction* ops, std::size_t index);
+    template<unsigned lane, bool sub>
+    static U64 transform_pairs(Machine*, const Program::Instruction*, U64) noexcept;
     static std::size_t emit_memory(std::vector<Byte>& out, const Program::Instruction& op, bool forward_store);
     const std::shared_ptr<const Program> program_;
     const unsigned block_limit_;
@@ -242,6 +247,9 @@ private:
 // entries from this interval and charges each service against the budget.
 struct GuestServices {
     static constexpr U64 base = 0x1a000, size = 0x2000;
+    // Optional immutable, non-overlapping service table installed by prepare.
+    // An index survives region vector growth and nested calls.
+    std::size_t table_region = ~std::size_t{};
     virtual ~GuestServices() = default;
     // Opt-in only. Persistent memory and stack changes must use Machine::write.
     // May append temporary regions, but never move/remove existing regions or
@@ -289,7 +297,7 @@ private:
     void add_image(const std::shared_ptr<const std::vector<Byte>>& text, U64 base);
     void configure_pages(unsigned block_limit, std::size_t page_limit);
     bool paged_pc(U64 pc) const;
-    bool dispatch_page(Machine& state, bool native, U64 previous) const;
+    bool dispatch_page(Machine& state, bool native, U64 previous, const GuestServices* services) const;
     U64 image_id_ = 0;
     runtime::Imports runtime_mask_;
     std::shared_ptr<runtime::Properties> properties_;

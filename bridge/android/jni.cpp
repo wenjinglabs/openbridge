@@ -75,6 +75,19 @@ class JniCall final : public GuestServices {
     JavaVM* vm_;
     U64 checked_ref_ = 0;
     std::string_view checked_descriptor_;
+    U64 sized_ref_ = 0;
+    jsize cached_length_ = 0;
+
+    template<class T> jsize length_of(U64 ref, T value) {
+        // Callers resolve the live token and check its type first. String
+        // and array lengths are immutable, even across a Java callback.
+        if (sized_ref_ != ref) {
+            if constexpr (std::is_same_v<T, jstring>) cached_length_ = env_->GetStringLength(value);
+            else cached_length_ = env_->GetArrayLength(value);
+            sized_ref_ = ref;
+        }
+        return cached_length_;
+    }
 
     void release(U64 ref) {
         if (ref) env_->DeleteLocalRef(refs_.remove(ref));
@@ -143,10 +156,8 @@ class JniCall final : public GuestServices {
     bool instance(U64 ref, jobject obj, const char* desc) {
         // Only cache an exact type test on a live token within this JniCall.
         if (obj && ref && ref == checked_ref_ && checked_descriptor_ == desc) return true;
-        auto cls = env_->FindClass(desc);
-        if (!cls) throw AbiError("Java class unavailable");
+        auto cls = handles_.boot_class(env_, desc);
         const bool ok = obj && env_->IsInstanceOf(obj, cls);
-        env_->DeleteLocalRef(cls);
         if (ok) {
             checked_ref_ = ref;
             checked_descriptor_ = desc;
@@ -208,7 +219,7 @@ class JniCall final : public GuestServices {
 
     U64 string_data(Machine& s, bool utf, bool region, bool size_only = false, U64 char_tag = 'T') {
         const auto str = cast<jstring>(s.x[1], "java/lang/String");
-        const jsize length = env_->GetStringLength(str);
+        const jsize length = length_of(s.x[1], str);
         if (size_only && !utf) return length;
         const jsize start = region ? static_cast<jsize>(s.x[2]) : 0;
         const jsize count = region ? static_cast<jsize>(s.x[3]) : length;
@@ -236,11 +247,8 @@ class JniCall final : public GuestServices {
             }
             return buffers_.borrow_into(s, char_tag, false, size, [&](std::span<Byte> dest) {
                 if (dest.empty()) return true;
-                const auto* source = env_->GetStringCritical(str, nullptr);
-                if (!source) return false;
-                std::memcpy(dest.data(), source, size);
-                env_->ReleaseStringCritical(str, source);
-                return true;
+                env_->GetStringRegion(str, 0, length, reinterpret_cast<jchar*>(dest.data()));
+                return !env_->ExceptionCheck();
             });
         }
         jni_cost(s, checked_length(count));
@@ -331,7 +339,7 @@ class JniCall final : public GuestServices {
         }
         const auto a = cast<A>(s.x[1], desc);
         if (op == 3) return get_elements(s, a, desc[1], sizeof(T));
-        const auto length = env_->GetArrayLength(a);
+        const auto length = length_of(s.x[1], a);
         const jsize start = static_cast<jsize>(s.x[2]), count = static_cast<jsize>(s.x[3]);
         if (start < 0 || count < 0 || start > length || count > length - start) {
             auto cls = env_->FindClass("java/lang/ArrayIndexOutOfBoundsException");
@@ -346,6 +354,16 @@ class JniCall final : public GuestServices {
         const auto src = op == 2 ? s.read(s.x[4], bytes) : std::span<const Byte>{};
         auto dst = op == 1 ? s.write(s.x[4], bytes) : std::span<Byte>{};
         if (src.empty() && dst.empty()) throw AbiError("invalid JNI array region");
+        // The JNI region calls are synchronous. Aligned backing storage can
+        // be used directly after the complete range and journal checks.
+        if (op == 2 && reinterpret_cast<std::uintptr_t>(src.data()) % alignof(T) == 0) {
+            (env_->*set)(a, start, count, reinterpret_cast<const T*>(src.data()));
+            return 0;
+        }
+        if (op == 1 && reinterpret_cast<std::uintptr_t>(dst.data()) % alignof(T) == 0) {
+            (env_->*get)(a, start, count, reinterpret_cast<T*>(dst.data()));
+            return 0;
+        }
         constexpr jsize chunk = 16384 / sizeof(T);
         Scratch<T> values(std::min(count, chunk));
         for (jsize i = 0; i < count; i += chunk) {
@@ -498,7 +516,8 @@ class JniCall final : public GuestServices {
 
 public:
     JniCall(GuestProcess& process, JavaHandles& handles, JNIEnv* env, JavaVM* vm, bool returns_object)
-        : process_(process), handles_(handles), returns_object_(returns_object), env_(env), vm_(vm) {}
+        : buffers_(handles.spare_buffer), process_(process), handles_(handles),
+          returns_object_(returns_object), env_(env), vm_(vm) {}
     ~JniCall() override {
         // A trap can bypass the guest's PopLocalFrame. Do not let these
         // frames survive the trampoline, including on a pending exception.
@@ -534,6 +553,7 @@ public:
         static const auto table = tables();
         Region region{env_addr, false, {}};
         region.shared = table;
+        table_region = state.regions.size();
         state.regions.push_back(std::move(region));
     }
 

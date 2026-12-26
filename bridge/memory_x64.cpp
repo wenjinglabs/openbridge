@@ -1,8 +1,100 @@
 #include "function.hpp"
 #include "x64_encoding.hpp"
 #include <cstddef>
+#include <cstring>
+#include <emmintrin.h>
 
 namespace ob {
+// Recognize a counted, in-place pair map in a single basic block. Neither
+// register allocation, loop bound, data type nor the invariant is fixed.
+NativeFunction::VectorLoop NativeFunction::vector_loop(const Program::Instruction* p, std::size_t index) {
+    using K = Program::Kind;
+    const auto& addr = p[0];
+    const auto& step = p[1];
+    const auto& load = p[2];
+    const auto& cmp = p[3];
+    const auto& a = p[4];
+    const auto& b = p[5];
+    const auto& store = p[6];
+    const auto& branch = p[7];
+    if (branch.kind != K::Cond || branch.scalar.external || branch.scalar.condition != 1 ||
+        branch.target() != index) return nullptr;
+    if (addr.kind != K::Alu || addr.alu != Block::Op::Add || addr.width != 8 || addr.scalar.immediate ||
+        step.kind != K::Alu || step.alu != Block::Op::Add || step.width != 8 || !step.scalar.immediate ||
+        step.imm != 32 || step.rd != step.rn || addr.rm != step.rd || addr.rn == 31 || addr.rm == 31 ||
+        addr.rd == 31 || addr.rd == addr.rn || addr.rd == addr.rm || addr.rn == addr.rm) return nullptr;
+    if (cmp.kind != K::Arithmetic || cmp.width != 8 || !cmp.scalar.immediate || !cmp.scalar.sub ||
+        !cmp.scalar.flags || cmp.scalar.conditional || cmp.scalar.with_carry ||
+        cmp.rd != 31 || cmp.rn != step.rd) return nullptr;
+    const auto pair = [&](const auto& op, bool read) {
+        return op.kind == K::Memory && op.mem.vector && op.mem.pair && op.mem.load == read &&
+               !op.mem.writeback && !op.mem.extended && !op.imm && op.width == 16 && op.rn == addr.rd;
+    };
+    if (!pair(load, true) || !pair(store, false) || load.rd == load.rm ||
+        store.rd != load.rd || store.rm != load.rm || a.rd != load.rd || b.rd != load.rm ||
+        a.rn != a.rd || b.rn != b.rd || a.rm != b.rm || a.rm == a.rd || a.rm == b.rd ||
+        a.kind != b.kind || a.width != b.width) return nullptr;
+    if (a.kind == K::Floating && a.fp == Program::FloatOp::Add && a.fp == b.fp &&
+        a.width == 4 && a.real.lanes == 4 && b.real.lanes == 4)
+        return transform_pairs<4, false>;
+    if (a.kind != K::Neon || a.width != 16 || a.neon != b.neon ||
+        a.vec.lane_log2 != b.vec.lane_log2 ||
+        (a.neon != Program::NeonOp::Add && a.neon != Program::NeonOp::Sub)) return nullptr;
+    constexpr VectorLoop add[] = {transform_pairs<0,false>, transform_pairs<1,false>,
+                                  transform_pairs<2,false>, transform_pairs<3,false>};
+    constexpr VectorLoop sub[] = {transform_pairs<0,true>, transform_pairs<1,true>,
+                                  transform_pairs<2,true>, transform_pairs<3,true>};
+    return (a.neon == Program::NeonOp::Add ? add : sub)[a.vec.lane_log2];
+}
+
+template<unsigned lane, bool sub>
+U64 NativeFunction::transform_pairs(Machine* s, const Program::Instruction* p, U64 budget) noexcept {
+    auto& offset = s->x[p->rm];
+    const auto size = p[3].imm - offset;
+    const auto address = s->x[p->rn] + offset;
+    // The block preamble charged eight instructions. Require at least one
+    // extra iteration so a zero return always means "use the ordinary JIT".
+    if (offset >= p[3].imm || size < 64 || size > region_size || size % 32 || (size / 32 - 1) * 8 > budget ||
+        s->exclusive.size) return 0;
+    if (address - stack_base > region_size - size &&
+        (s->data_size > region_size || s->data_size < size ||
+         address - data_base > s->data_size - size || s->readonly)) return 0;
+    auto bytes = s->write(address, size);
+    if (bytes.empty()) return 0;
+    __m128i value;
+    std::memcpy(&value, &s->v[p[4].rm], 16);
+    const auto apply = [value](__m128i v) {
+        if constexpr (lane == 0) return sub ? _mm_sub_epi8(v, value) : _mm_add_epi8(v, value);
+        else if constexpr (lane == 1) return sub ? _mm_sub_epi16(v, value) : _mm_add_epi16(v, value);
+        else if constexpr (lane == 2) return sub ? _mm_sub_epi32(v, value) : _mm_add_epi32(v, value);
+        else if constexpr (lane == 3) return sub ? _mm_sub_epi64(v, value) : _mm_add_epi64(v, value);
+        else return _mm_castps_si128(_mm_add_ps(_mm_castsi128_ps(v), _mm_castsi128_ps(value)));
+    };
+    for (U64 done = 0; done < size; done += 32) {
+        __m128i in[2];
+        std::memcpy(in, bytes.data() + done, 32);
+        __m128i out[] = {apply(in[0]), apply(in[1])};
+        if constexpr (lane == 4) {
+            // Replay unordered results via normal ARM NaN propagation.
+            if (_mm_movemask_ps(_mm_cmpunord_ps(_mm_castsi128_ps(out[0]), _mm_castsi128_ps(out[1])))) {
+                for (unsigned j = 0; j < 2; ++j) {
+                    auto& reg = s->v[p[4 + j].rd];
+                    std::memcpy(&reg, in + j, 16);
+                    Program::floating(s, p + 4 + j);
+                    std::memcpy(out + j, &reg, 16);
+                }
+            }
+        }
+        std::memcpy(bytes.data() + done, out, 32);
+    }
+    std::memcpy(&s->v[p[2].rd], bytes.data() + size - 32, 16);
+    std::memcpy(&s->v[p[2].rm], bytes.data() + size - 16, 16);
+    offset = p[3].imm;
+    s->x[p->rd] = address + size - 32;
+    s->nzcv = 6; // final CMP found equal, no borrow
+    return (size / 32 - 1) * 8;
+}
+
 void NativeFunction::select_window(Machine& s, Span& w, U64 address) noexcept {
     if (address - data_base < region_size) {
         w.base = data_base;

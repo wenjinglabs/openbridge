@@ -206,7 +206,7 @@ bool Execution::paged_pc(U64 pc) const {
     });
 }
 
-bool Execution::dispatch_page(Machine& state, bool native, U64 previous) const {
+bool Execution::dispatch_page(Machine& state, bool native, U64 previous, const GuestServices* services) const {
     if (state.pc & 3) return false;
     for (const auto& area : pages_->regions) {
         if (state.pc - area.start >= area.text->size()) continue;
@@ -221,7 +221,7 @@ bool Execution::dispatch_page(Machine& state, bool native, U64 previous) const {
             return true;
         }
         auto view = pages_->lookup(area, state.pc, native, previous);
-        if (native) view.native->run_region(state);
+        if (native) view.native->run_region(state, services);
         else view.program->interpret_region(state);
         return true;
     }

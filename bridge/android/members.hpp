@@ -1,6 +1,7 @@
 #pragma once
 #include "signature.hpp"
 #include <jni.h>
+#include <array>
 #include <map>
 
 namespace ob::art {
@@ -18,10 +19,14 @@ struct Member {
 
 class JavaHandles {
     JavaVM* vm_{};
+    std::array<jclass, 11> boot_classes_{};
     std::map<U64, jobject> globals_;
     std::map<U64, Member> members_;
     void remember_vm(JNIEnv* env);
 public:
+    // Reuse one small released allocation per library, never its guest address.
+    std::vector<Byte> spare_buffer;
+    jclass boot_class(JNIEnv* env, const char* descriptor);
     static bool is_weak(U64 value) { return (value >> 56) == 0x73; }
     static bool is_global(U64 value) { return (value >> 56) == 0x71 || is_weak(value); }
     U64 keep(JNIEnv* env, jobject obj, bool weak = false);

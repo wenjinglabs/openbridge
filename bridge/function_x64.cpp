@@ -254,6 +254,19 @@ std::vector<Byte> NativeFunction::lower() {
             bytes({0xb8}); emit(((end - i) << 16) | (i * 4));
             bytes({0x48, 0x83, 0xed, Byte(end - i)}); // sub rbp,block_length
             branch(0x82, budget); // borrow: restore budget and resume at this block
+            if (end - i == 8 && end < code.size() && op.kind == Kind::Alu) {
+                if (auto transform = vector_loop(&op, i)) {
+#ifdef _WIN32
+                    bytes({0x49, 0x89, 0xe8}); // r8 = remaining budget
+#else
+                    bytes({0x48, 0x89, 0xea}); // rdx = remaining budget
+#endif
+                    helper(op, transform);
+                    bytes({0x48, 0x29, 0xc5}); // subtract only the extra iterations
+                    bytes({0x48, 0x85, 0xc0}); // zero means replay the ordinary block
+                    branch(0x85, end);
+                }
+            }
         }
         // Local fast-path jumps skip only the current instruction's fallback.
         // They must not charge the rest of this block a second time.
@@ -753,14 +766,21 @@ void NativeFunction::run(Machine& s) const {
     if (s.pc != exit_pc && s.fault == Fault::None) { s.fault = Fault::Return; s.address = s.pc; }
 }
 
-void NativeFunction::run_region(Machine& s) const {
+void NativeFunction::run_region(Machine& s, const GuestServices* services) const {
     GuestFpEnv environment(program_->uses_fp_, s.fpsr);
     using Entry = void (*)(Machine*, const Byte*, Window*);
     Window window;
     if (memory_sites_) {
         window.program = program_.get();
         Span input{};
-        select_window(s, input, data_base);
+        if (!s.data_size && services && services->table_region < s.regions.size()) {
+            const auto& table = s.regions[services->table_region];
+            if (table.shared && !table.writable && table.base > 32 &&
+                table.base <= ~U64{} - table.shared->size())
+                input = {table.base, table.shared->size(), 0, table.shared->data()};
+        } else {
+            select_window(s, input, data_base);
+        }
         window.spans.fill(input);
     }
     const auto start = reinterpret_cast<Entry>(executable_.page_);
@@ -851,7 +871,7 @@ void Execution::dispatch(Machine& s, bool native, GuestServices* services, unsig
         while (index < programs_.size() && !programs_[index]->valid_pc(s.pc)) ++index;
         if (index == programs_.size()) {
             const auto pc = s.pc;
-            if (pages_ && dispatch_page(s, native, from)) {
+            if (pages_ && dispatch_page(s, native, from, services)) {
                 previous = pc;
                 continue;
             }
@@ -859,7 +879,7 @@ void Execution::dispatch(Machine& s, bool native, GuestServices* services, unsig
             s.address = s.pc;
             return;
         }
-        if (native) native_[index]->run_region(s);
+        if (native) native_[index]->run_region(s, services);
         else programs_[index]->interpret_region(s);
     }
 }

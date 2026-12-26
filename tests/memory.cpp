@@ -157,6 +157,45 @@ void windows() {
     std::cout << "PASS: " << count << " interleaved memory windows and exact budget refunds\n";
 }
 
+void vector_loops() {
+    // ADD address, ADD offset, LDP, CMP #256, two vector ops, STP, B.NE.
+    std::mt19937_64 rng(2187);
+    for (Word op : {0x4e208400u, 0x6e608400u, 0x4ea08400u, 0x6ee08400u, 0x4e20d400u}) {
+        for (bool alias : {false, true}) {
+            // The alias variant uses a loop-carried value instead of an invariant.
+            const Word src = alias ? 1u << 16 : 0;
+            const Word words[] = {0x8b0802a9, 0x91008108, 0xad400921, 0xf104011f,
+                                  op | src | 0x21, op | src | 0x42, 0xad000921, 0x54ffff21, ret};
+            Execution exec;
+            exec.add(words, text_base);
+            exec.compile();
+            for (unsigned i = 0; i < 100; ++i) {
+                Machine initial;
+                initial.data_size = i % 11 ? 300 : 195;
+                initial.readonly = i % 17 == 0;
+                initial.x[21] = (i % 3 ? data_base : stack_base) + (i % 8);
+                if (i % 13 == 0) initial.x[21] = stack_base + region_size - 200;
+                initial.x[8] = i % 7 == 0 ? 1 : i % 2 * 32;
+                initial.remaining = i < 66 ? i : 80;
+                if (i % 19 == 0) initial.exclusive = {initial.x[21], 4};
+                initial.v[0] = {rng(), rng()};
+                for (auto dst : {initial.data.data(), initial.stack.data()})
+                    for (unsigned j = 0; j < 300; ++j) dst[j] = Byte(rng());
+                if (i == 80) {
+                    initial.v[0] = {0x3f8000003f800000, 0x3f8000003f800000};
+                    initial.data.fill(0);
+                    initial.data[102] = 0x81; // signaling NaN partway through
+                    initial.data[103] = 0x7f;
+                }
+                Machine expected(initial), actual(initial);
+                exec.interpret(expected);
+                exec.run(actual);
+                check(expected == actual, "vector loop guest state or budget mismatch");
+            }
+        }
+    }
+}
+
 void transactions() {
     // Alternate between a preexisting allocation (journaled), a new one,
     // and the input buffer. Store through SP and frame pointer too.
@@ -218,6 +257,7 @@ void transactions() {
 void test_memory() {
     const unsigned count = boundary_cases();
     windows();
+    vector_loops();
     transactions();
     std::cout << "PASS: " << count << " memory comparisons, stack, reservations, heap windows and rollback\n";
 }
