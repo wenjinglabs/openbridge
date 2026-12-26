@@ -1,0 +1,223 @@
+#include "journal.hpp"
+#include <algorithm>
+#include <iostream>
+#include <random>
+
+namespace {
+using namespace ob;
+constexpr Word ret = 0xd65f03c0;
+constexpr U64 globals = 0x110000;
+struct Access {
+    Word code;
+    Word size; // total bytes, including both registers for pairs
+    int offset = 0;
+};
+
+void check(bool condition, const char* message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+unsigned boundary_cases() {
+    // Explicit widths and displacements keep the address generator independent
+    // of the decoder. x0 is both address and result for the first load.
+    constexpr Access forms[] = {
+        {0xf9400000,8}, {0xf9000000,8}, {0xa9007c1f,16}, {0xa9404008,16},
+        {0x29400c02,8}, {0x29000801,8}, {0xfd40001f,8}, {0xbd00001f,4},
+        {0xf940001f,8}, {0x3dc0001f,16}, {0x3d80001f,16}, {0x2d400400,8},
+        {0x6d007c1e,16}, {0xf900001f,8}, {0x39c00001,1}, {0x79800001,2},
+        {0x69400801,8}, {0x7900000f,2}, {0x79400010,2}, {0x39000011,1},
+        {0x39400012,1}, {0x79c00009,2}, {0x3980000f,1}, {0xb9800010,4},
+        {0xf87f7801,8}, {0xf90007ab,8,8}, {0xb9000a0f,4,8}, {0xb9400a16,4,8},
+        {0xf97ffc07,8,32760}, {0xf93ffc06,8,32760}, {0xf84ffc10,8,255}, {0xf8100c01,8,-256},
+        {0xf85f4c01,8,-12}, {0xf800c401,8}, {0xade00c02,32,-1024}, {0xac9f8c02,32},
+        {0xada00fe2,32,-1024}, {0xacdf97e4,32}, {0x3d8007fe,16,16}, {0x394007e5,1,1},
+        {0xa9bf7bfd,16,-16}, {0xa8c17bfd,16}, {0xf8647811,8}, {0xf8247812,8},
+        {0xf8644801,8}, {0xf824f807,8}, {0x3ca46bff,16}, {0xb864d803,4},
+        {0x78245803,2}, {0x3ce47800,16}, {0x3ca46801,16}
+    };
+    std::mt19937_64 rng(50501);
+    unsigned count = 0;
+    Machine base;
+    auto block = base.heap.allocate(1025);
+    base.regions.push_back({globals, true, std::vector<Byte>(2048), globals + 128, globals + 192});
+    for (auto view : {base.write(block, 1025), std::span<Byte>(base.data), std::span<Byte>(base.stack),
+                       std::span<Byte>(base.regions[0].bytes)})
+        for (auto& value : view) value = Byte(rng());
+    for (auto form : forms) {
+        const Word words[] = {0x9100058c, form.code, 0x9100058c, ret}; // ADD X12, X12, #1 before and after
+        Execution exec;
+        exec.add(words, text_base);
+        exec.compile();
+        for (unsigned i = 0; i < 320; ++i) {
+            Machine initial(base);
+            const auto width = form.size;
+            for (unsigned j = 0; j < 30; ++j) initial.x[j] = rng();
+            for (auto& v : initial.v) v = {rng(), rng()};
+            initial.readonly = (rng() & 3) == 0;
+            initial.data_size = (i % 13 == 0) ? region_size + 1 : (i % 17 == 0) ? 0 :
+                                (i % 9 == 0) ? width - 1 : (rng() & 1) ? region_size : 64;
+            const auto reg = (form.code >> 5) & 31;
+            U64 start = data_base, size = initial.data_size;
+            switch (i / 10 % 8) {
+            case 1: case 2: start = stack_base; size = region_size; break;
+            case 3: start = block; size = 1025; break;
+            case 4: start = globals; size = 2048; break;
+            case 5: start = globals + 128; size = 64; break;
+            case 6: start = ~U64(15); size = 16; break;
+            }
+            const U64 positions[] = {start, start - 1, start + size - width, start + size - width + 1,
+                                     start + size, start + size - 1, start + (rng() & 15),
+                                     start + (rng() % std::max<U64>(size,1)), start + (rng() & 63), start};
+            U64 addr = positions[i % 10];
+            if (i % 5 == 0) initial.exclusive = {addr, 8};
+            if (i % 7 == 0) initial.exclusive = {addr + width, 4};
+            if (i % 11 == 0) initial.exclusive = {addr - 4, 8};
+            const U64 index = initial.x[4] = i % 10 == 9 ? ~U64(0) - 1 : rng();
+            U64 displacement = U64(form.offset);
+            switch (form.code) {
+            case 0xf8647811: case 0xf8247812: case 0xf824f807: displacement = index << 3; break;
+            case 0x3ca46bff: case 0x3ca46801: displacement = index; break;
+            case 0x3ce47800: displacement = index << 4; break;
+            case 0xf8644801: displacement = Word(index); break;
+            case 0x78245803: displacement = U64(Word(index)) << 1; break;
+            case 0xb864d803: displacement = U64(std::int32_t(index)) << 2; break;
+            }
+            if (reg == 31) {
+                initial.sp = addr - displacement;
+                if (i & 1) initial.sp &= ~U64(15);
+            } else initial.x[reg] = addr - displacement;
+            initial.remaining = (i % 13 < 4) ? i % 13 : 64;
+            Machine expected(initial), actual(initial);
+            exec.interpret(expected);
+            exec.run(actual);
+            if (!(expected == actual)) {
+                std::cerr << "memory mismatch, encoding " << std::hex << form.code << " at "
+                          << addr << std::dec << " case " << i << '\n';
+                throw std::runtime_error("JIT and interpreter memory mismatch");
+            }
+            ++count;
+        }
+    }
+    return count;
+}
+
+void windows() {
+    // Every group of eight base registers collides with the previous group.
+    // Interleave a complete pass with partial repeats and non-aligned bases.
+    std::vector<Word> words;
+    for (unsigned pass = 0; pass < 4; ++pass) {
+        for (unsigned i = 0; i < 24; ++i) {
+            const auto rn = ((i * 7 + pass * 3) % 24) << 5;
+            words.push_back(0xf9400019 | rn); // ldr x25,[xn]
+            words.push_back(0x91000739);      // add x25,x25,#1
+            words.push_back(0xf9000419 | rn); // str x25,[xn,#8]
+            words.push_back(0x3dc0001f | rn); // ldr q31,[xn]
+            words.push_back(0x3d80041f | rn); // str q31,[xn,#16]
+        }
+    }
+    words.push_back(ret);
+    Execution exec;
+    exec.add(words, text_base);
+    Machine initial;
+    initial.data_size = 33;
+    initial.x[0] = data_base + 1;
+    for (unsigned i = 1; i < 24; ++i) {
+        initial.x[i] = initial.heap.allocate(32 + i) + i;
+        auto data = initial.write(initial.x[i], 32);
+        check(data.size() == 32, "invalid heap fixture");
+        for (unsigned n = 0; n < 32; ++n) data[n] = Byte(31 * i + n);
+    }
+    unsigned count = 0;
+    auto compare = [&](const Machine& input) {
+        auto expected = input, observed = input;
+        exec.interpret(expected);
+        exec.run(observed);
+        check(expected == observed, "wrong span, register, heap, PC or budget");
+        ++count;
+    };
+    for (unsigned block : {1, 7, 64}) {
+        exec.compile(block);
+        for (unsigned n = 0; n <= words.size() + 1; ++n) {
+            initial.remaining = n;
+            compare(initial);
+        }
+        for (unsigned i = 0; i < 24; ++i) {
+            for (unsigned over : {0, 1, 17, 25, 32}) {
+                auto s = initial;
+                s.remaining = ~U64(0);
+                s.x[i] += over;
+                compare(s);
+            }
+        }
+        auto readonly = initial;
+        readonly.readonly = true;
+        readonly.remaining = U64(1) << 63;
+        compare(readonly);
+    }
+    std::cout << "PASS: " << count << " interleaved memory windows and exact budget refunds\n";
+}
+
+void transactions() {
+    // Alternate between a preexisting allocation (journaled), a new one,
+    // and the input buffer. Store through SP and frame pointer too.
+    constexpr Word words[] = {
+        0xf9400025, 0xf9000426, 0xf9400047, 0xf9000448, 0xf9000029, 0xf940000a,
+        0xf900040b, 0xf9000049, 0xf81f83e9, 0xf90003ac, ret
+    };
+    Execution exec;
+    exec.add(words, text_base);
+    exec.compile();
+    for (unsigned scenario = 0; scenario < 4; ++scenario) {
+        Machine s;
+        WriteJournal log;
+        const auto old = s.heap.allocate(4104);
+        const auto before = s.heap;
+        U64 fresh{};
+        {
+            WriteJournal::Transaction tx(log, s);
+            s.data_size = 32;
+            s.readonly = scenario == 2;
+            fresh = s.heap.allocate(16);
+            s.x[0] = data_base;
+            s.x[1] = old + 4088;
+            s.x[2] = fresh;
+            s.x[6] = 11; s.x[8] = 22; s.x[9] = 33; s.x[11] = 44; s.x[12] = 55;
+            s.x[29] = stack_base + 32;
+            if (scenario == 3) s.remaining = 9;
+            exec.run(s);
+            check(s.read(old + 4096,1)[0] == 11 && s.read(old + 4088,1)[0] == 33 &&
+                  s.read(fresh + 8,1)[0] == 22, "heap switch");
+            if (scenario == 2) {
+                check(s.fault == Fault::Write && s.pc == text_base + 6 * 4 &&
+                      s.address == data_base + 8 && s.remaining == 99993, "readonly after heap access");
+            } else if (scenario == 3) {
+                check(s.fault == Fault::Budget && s.pc == text_base + 9 * 4 &&
+                      s.stack_floor == region_size-8, "stack write budget");
+            } else {
+                check(s.fault == Fault::None && s.data[8] == 44 && s.stack_floor == 32 &&
+                      s.stack[region_size-8] == 33 && s.stack[32] == 55, "stack through SP and FP");
+                if (scenario == 1) tx.commit();
+            }
+        }
+        check(log.stats().backup_bytes == 4104, "wrong heap page backup");
+        check(s.stack_floor == region_size && std::all_of(s.stack.begin(), s.stack.end(),
+              [](Byte b) { return b == 0; }), "uncleared stack bytes");
+        if (scenario == 1) {
+            check(s.heap.stats().blocks == 2 && s.read(old + 4096,1)[0] == 11 &&
+                  s.read(fresh,1)[0] == 33 && s.heap.release(fresh), "heap commit");
+        } else check(s.heap == before, "heap rollback");
+        s.x[1] = fresh;
+        s.remaining = 500;
+        exec.run(s);
+        check(s.fault == Fault::Read && s.pc == text_base && s.address == fresh && s.remaining == 499,
+              "stale heap window reused");
+    }
+}
+} // namespace
+
+void test_memory() {
+    const unsigned count = boundary_cases();
+    windows();
+    transactions();
+    std::cout << "PASS: " << count << " memory comparisons, stack, reservations, heap windows and rollback\n";
+}

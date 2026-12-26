@@ -1,0 +1,11 @@
+OpenBridge
+Copyright 2026 OpenBridge contributors
+
+The Android build uses the Android Open Source Project Native Bridge header.
+Copyright (C) 2014 The Android Open Source Project
+Licensed under the Apache License, Version 2.0.
+The header is fetched at build time and is not vendored here.
+
+Android release archives include the NDK notice files for the compiled runtime.
+The optional compression tests link the NDK zlib archive at build time.
+Python test dependencies, Android SDK images and toolchains are not bundled.

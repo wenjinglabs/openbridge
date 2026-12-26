@@ -1,0 +1,60 @@
+# OpenBridge
+
+**ARM64 → x86-64 dynamic translation, with an Android Native Bridge plugin.** Written in C++20. The Windows command-line tools can execute small AArch64 programs and supported ELF functions without an Android emulator.
+
+[下载 1.0.0](https://github.com/wenjinglabs/openbridge/releases/tag/v1.0.0) · [Build & test](docs/BUILD.md) · [架构与边界](docs/ARCHITECTURE.md) · [Apache-2.0](LICENSE)
+
+OpenBridge 让 x86-64 主机执行一部分 ARM64 用户态代码。Windows 版提供两个命令行工具，Android 版提供 `libopenbridge.so`。本仓库只发布转译引擎、Native Bridge 适配层、测试与示例，不包含模拟器、系统镜像、桌面启动器或设备控制服务。
+
+**适用范围**　1.0.0 是首个开发者发行版。使用自制 ARM64 测试库在 Windows x64 和 Android 16 x86_64 上验证。尚未验证通用 APK、游戏、ARM32 或完整系统库兼容性。只运行可信输入，进程内 JIT 不提供安全沙箱。
+
+## 一分钟验证
+
+下载 `OpenBridge-1.0.0-windows-x64.zip`，解压后在该目录打开 PowerShell。需要 x64 Visual C++ 运行库。可先用 `Get-FileHash` 和发行页的 `SHA256SUMS.txt` 核对文件。
+
+```powershell
+$r = ./ob-run.exe add.bin 14 15 | ConvertFrom-Json
+$r.x[0]
+# 0x000000000000002a
+```
+
+寄存器参数按十六进制解析。[示例](examples/add.S) 计算 20 + 21 + 1，返回十进制 42。工具会比较解释器和 JIT 的寄存器结果。
+
+再运行一个真实的 [ARM64 ELF 函数](examples/array.c)，对三个整数分别加 4 并求和。
+
+```powershell
+./ob-func.exe libob.so --exports
+$r = ./ob-func.exe libob.so --symbol transform --data values.bin 20000 3 4 | ConvertFrom-Json
+$r.x[0]
+# 0x0000000000000012
+$r.data_hex
+# 050000000600000007000000
+```
+
+`20000` 表示客体数据地址 0x20000。输入数组 1、2、3 被更新为 5、6、7，返回值为 18。JSON 同时给出寄存器、步数和翻译统计。
+
+## 工程入口
+
+| 入口 | 用途 |
+| --- | --- |
+| [ob-run](bridge/cli.cpp) | 直线指令块，解释器和 x86-64 JIT 逐寄存器比较 |
+| [ob-func](bridge/function_cli.cpp) | 执行函数、查看 ELF 导出、传参、设置执行预算和查看向量结果 |
+| [C++ API](bridge/process.hpp) | 在同一客体进程里复用模块、堆、TLS 与缓存 |
+| [Android 插件](bridge/android/native_bridge.cpp) | 通过 NativeBridgeItf v8 接入 ART，支持部分 JNI 与 AAPCS64 |
+| [构建与验证](docs/BUILD.md) | Windows 构建、Android 插件、生命周期测试、独立参考对照 |
+
+## 从源码构建
+
+在能找到 CMake 和 Ninja 的 Visual Studio x64 开发者终端运行以下命令。仅测试 Windows 核心无需 Android SDK。
+
+```powershell
+cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-host
+ctest --test-dir build-host --output-on-failure
+```
+
+要生成完整示例和 Android 插件，请按 [构建说明](docs/BUILD.md) 运行脚本。脚本另用 build、build-android 和 build-art 目录。
+
+## License
+
+OpenBridge is distributed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for component and binary distribution notes.
