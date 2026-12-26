@@ -194,7 +194,21 @@ struct GuestServices;
 class NativeFunction {
 public:
     static constexpr unsigned max_block = 64;
-    explicit NativeFunction(std::shared_ptr<const Program> program, unsigned block_limit = max_block);
+    explicit NativeFunction(std::shared_ptr<const Program> program, unsigned block_limit = max_block,
+                            bool compile_leaves = false);
+    // Borrowed from this immutable executable. Never retain across unload.
+    class Leaf {
+        friend class NativeFunction;
+        friend class GuestProcess;
+        using Entry = U64 (*)(const U64*);
+        Entry entry_{};
+        Word steps_{};
+    public:
+        explicit operator bool() const { return entry_ != nullptr; }
+        Word steps() const { return steps_; }
+        U64 run(const U64 (&arguments)[6]) const { return entry_(arguments); }
+    };
+    Leaf leaf(U64 address, unsigned inputs, unsigned wide) const;
     static bool has_fma3() noexcept;
     static bool jit_fma3() noexcept;
     static bool has_sse41() noexcept;
@@ -234,9 +248,12 @@ private:
     const unsigned block_limit_;
     // Only block heads are indirect branch targets. Zero marks a cold interior entry.
     std::vector<Word> entries_;
+    struct LeafSite { Word index, offset, steps; Byte inputs, wide; };
+    std::vector<LeafSite> leaves_;
+    void lower_leaves(std::vector<Byte>& out, std::span<const Byte> heads);
     std::size_t blocks_{};
     bool memory_sites_{};
-    std::vector<Byte> lower();
+    std::vector<Byte> lower(bool compile_leaves);
     static bool emit_neon(std::vector<Byte>& out, const Program::Instruction& op, unsigned cached);
     static void emit_simd(std::vector<Byte>& out, const Program::Instruction& op);
     static void emit_integer(std::vector<Byte>& out, const Program::Instruction& op);
@@ -276,7 +293,8 @@ public:
     };
     void add(std::span<const Word> words, U64 base);
     void add_paged(std::span<const Word> words, U64 base);
-    void compile(unsigned block_limit = NativeFunction::max_block, std::size_t page_limit = cache_limit);
+    void compile(unsigned block_limit = NativeFunction::max_block, std::size_t page_limit = cache_limit,
+                 bool compile_leaves = false);
     bool compiled() const { return compiled_; }
     bool paged() const { return bool(pages_); }
     PageStats page_stats() const;
@@ -290,6 +308,7 @@ public:
     std::size_t entry_bytes() const;
 private:
     friend class LinkedImage;
+    friend class GuestProcess;
     struct Pages;
     std::shared_ptr<Pages> pages_;
     bool compiled_{};

@@ -31,6 +31,7 @@ public:
     // The persistent region layout changes on thread attach/detach.
     void invalidate() noexcept { first_.clear(); }
     void release() noexcept;
+    void commit_read_only() noexcept { ++stats_.completed; }
     Stats stats() const noexcept {
         auto result = stats_;
         result.retained_bytes = backup_.capacity() + undo_.capacity() * sizeof(Page)

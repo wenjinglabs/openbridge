@@ -1,4 +1,5 @@
 #include <native_bridge.h>
+#include <jni.h>
 #include <dlfcn.h>
 #include <atomic>
 #include <algorithm>
@@ -23,6 +24,20 @@ using Add = Int (*)(Int);
 using Read = Int (*)();
 using Many = Int (*)(Int, Int, Int, Int, Int, Int, Int, Int, Int, Int);
 using Mixed = double (*)(double, std::int32_t, float);
+using Unary = std::uint32_t (*)(std::uint32_t);
+using Difference = std::uint32_t (*)(JNIEnv*, jclass, std::uint32_t, std::uint32_t);
+using Widen = Int (*)(JNIEnv*, jclass, std::int32_t, Int);
+using Echo = jobject (*)(JNIEnv*, jclass, jobject);
+using Version = jint (*)(JNIEnv*, jclass);
+Unary nested_increment;
+std::atomic<bool> entered{}, resume{};
+jint callback(JNIEnv*) {
+    // Keep the outer lease live across both a reentrant call and an unload.
+    const auto value = nested_increment(42);
+    entered = true;
+    while (!resume) std::this_thread::yield();
+    return jint(value);
+}
 
 // Inspect the plugin through its per-library report format.
 // This test runs on the Android 16 reference AVD.
@@ -108,6 +123,40 @@ void test(android::NativeBridgeCallbacks& api, const char* dir) {
     const auto fresh = reinterpret_cast<Read>(method(reopened, "current", "J"));
     check(fresh && fresh != current && fresh() == 12 && current() == 0, "reused trampoline");
     check(!api.unloadLibrary(reopened), "final close");
+    auto active = open();
+    auto regular = [&](const char* name, const char* shorty) {
+        return api.getTrampolineWithJNICallType(active, name, shorty,
+                    static_cast<uint32_t>(std::strlen(shorty)), android::kJNICallTypeRegular);
+    };
+    nested_increment = reinterpret_cast<Unary>(method(active, "increment", "II"));
+    auto dec = reinterpret_cast<Unary>(method(active, "decrement", "II"));
+    auto diff = reinterpret_cast<Difference>(regular("difference", "III"));
+    auto widen = reinterpret_cast<Widen>(regular("widen", "JIJ"));
+    auto echo = reinterpret_cast<Echo>(regular("echo", "LL"));
+    auto version = reinterpret_cast<Version>(regular("version", "I"));
+    check(active && nested_increment && dec && diff && widen && echo && version, "register bindings");
+    JNINativeInterface callbacks{};
+    callbacks.ExceptionCheck = [](JNIEnv*) -> jboolean { return JNI_FALSE; };
+    callbacks.GetVersion = callback;
+    JNIEnv env{&callbacks};
+    auto object = reinterpret_cast<jobject>(&env);
+    check(nested_increment(0xffffffffu) == 0 && dec(0) == 0xffffffffu, "same signature methods");
+    check(diff(&env, nullptr, 3, 42) == 0xffffffd9 && widen(&env, nullptr, -23, 0x100000000) == 0xffffffe9,
+          "narrow JNI arguments");
+    check(echo(&env, nullptr, object) == object && !echo(&env, nullptr, nullptr), "object marshaling");
+    check(reports() == std::vector<std::uint64_t>{6}, "register entry call accounting");
+    entered = resume = false;
+    std::atomic<bool> finished{};
+    jint answer{};
+    std::thread caller([&] { answer = version(&env, nullptr); finished = true; });
+    while (!entered && !finished) std::this_thread::yield();
+    const auto status = api.unloadLibrary(active);
+    resume = true;
+    caller.join();
+    check(status != 0 && answer == 43 && nested_increment(1) == 2, "unload during callback");
+    check(reports() == std::vector<std::uint64_t>{8}, "nested call counted twice");
+    check(!api.unloadLibrary(active) && nested_increment(4) == 0 && dec(4) == 0, "closed register entry");
+    std::puts("PASS: integer plans, object tokens, nested JNI, live unload rejection and stale stubs");
     for (unsigned n = 0; n < 32; ++n) {
         const auto h = open();
         check(h && h != lib && !api.unloadLibrary(h), "repeat load or close");

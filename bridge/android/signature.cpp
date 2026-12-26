@@ -69,6 +69,25 @@ std::string descriptor_shorty(std::string_view descriptor, std::vector<std::stri
     return shorty;
 }
 
+GeneralPlan GeneralPlan::bind(const Method& method) {
+    if (method.kind != Kind::Regular && method.kind != Kind::Critical) return {};
+    const bool regular = method.kind == Kind::Regular;
+    if (method.shorty.empty() || method.shorty.size() > (regular ? 5u : 7u)) return {};
+    GeneralPlan plan;
+    plan.result = type(method.shorty[0]);
+    if (regular) {
+        plan.count = 2;
+        plan.refs = 1 << 1;
+    }
+    for (const char ch : std::string_view(method.shorty).substr(1)) {
+        if (ch == 'I') plan.narrow |= 1u << plan.count;
+        else if (ch == 'L' && regular) plan.refs |= 1u << plan.count;
+        else if (ch != 'J') return {};
+        ++plan.count;
+    }
+    return plan;
+}
+
 void validate(const Method& method) {
     if (method.shorty.empty() || method.shorty.size() > CallFrame::max_arguments - 1)
         throw AbiError("invalid JNI signature length");

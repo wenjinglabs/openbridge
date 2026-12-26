@@ -1,4 +1,5 @@
 #include "jni.hpp"
+#include "art_profile.hpp"
 #include "members.hpp"
 #include "metrics.hpp"
 #include "apk.hpp"
@@ -43,9 +44,32 @@ Result checked(Result failure, Callback callback) noexcept {
     return failure;
 }
 
+// Each library with issued stubs has one permanent gate, stored alongside its
+// first slot. A slot is never recycled. The owner can unload only by changing
+// zero to closed, so readers never dereference a destroyed binding or DSO.
+struct Gate {
+    static constexpr unsigned closed = 1u << 31;
+    std::atomic<unsigned> readers{};
+    bool close() {
+        unsigned idle = 0;
+        return readers.compare_exchange_strong(idle, closed, std::memory_order_acq_rel);
+    }
+    struct Lease {
+        Gate* gate;
+        explicit Lease(Gate* g) : gate(g) {
+            if (!gate) throw ElfError("expired JNI trampoline");
+            if (gate->readers.fetch_add(1, std::memory_order_acquire) & closed) {
+                gate->readers.fetch_sub(1, std::memory_order_release);
+                throw ElfError("expired JNI trampoline");
+            }
+        }
+        Lease(const Lease&) = delete;
+        ~Lease() { gate->readers.fetch_sub(1, std::memory_order_release); }
+    };
+};
 struct Library {
     void* handle{};
-    std::atomic<unsigned> active{};
+    Gate* gate{};
     fs::path file;
     Namespace* ns;
     unsigned refs = 1;
@@ -67,13 +91,33 @@ struct Library {
 struct Binding {
     std::shared_ptr<Library> library;
     Method method;
+    GuestProcess::IntegerEntry leaf;
+    GeneralPlan plan;
 };
+
+GuestProcess::IntegerEntry bind_integer(const Library& lib, const Method& method) {
+    if (method.kind != Kind::Regular && method.kind != Kind::Critical) return {};
+    if (method.shorty.find_first_not_of("IJ") != std::string::npos) return {};
+    // The first two regular JNI registers contain host pointers. These must
+    // never be visible to translated code. Narrow inputs can only be read as W.
+    unsigned first = method.kind == Kind::Regular ? 2 : 0;
+    if (method.shorty.size() - 1 > 6 - first) return {};
+    unsigned inputs = 0, wide = 0;
+    for (auto ch : std::string_view(method.shorty).substr(1)) {
+        inputs |= 1u << first;
+        if (ch == 'J') wide |= 1u << first;
+        ++first;
+    }
+    return lib.process.integer_entry(method.address, inputs, wide, call_budget);
+}
 
 struct Registry {
     std::mutex lock;
     std::vector<std::unique_ptr<Namespace>> namespaces;
     std::vector<std::shared_ptr<Library>> libraries;
-    std::array<std::shared_ptr<Binding>, stub_count> slots;
+    std::array<std::unique_ptr<Binding>, stub_count> slots;
+    std::array<Gate, stub_count> gates{};
+    std::array<std::atomic<Gate*>, stub_count> published{};
     std::size_t used{};
     // Opaque IDs and issued trampoline slots are never reused in this VM.
     std::uintptr_t next_handle = 1;
@@ -234,8 +278,14 @@ int unload(void* handle) {
                                      [handle](const auto& item) { return item->handle == handle; });
         if (it == r.libraries.end()) throw ElfError("unknown native bridge library");
         if ((*it)->refs > 1) { --(*it)->refs; return 0; }
-        if ((*it)->active.load()) throw ElfError("library has active calls");
-        (*it)->process.close();
+        auto* gate = (*it)->gate;
+        if (gate && !gate->close()) throw ElfError("library has active calls");
+        try {
+            (*it)->process.close();
+        } catch (...) {
+            if (gate) gate->readers.fetch_and(~Gate::closed, std::memory_order_release);
+            throw;
+        }
         (*it)->handles.release();
         for (auto& slot : r.slots)
             if (slot && slot->library == *it) slot.reset();
@@ -253,7 +303,14 @@ void* bind_slot(Registry& r, const std::shared_ptr<Library>& library, Method met
             return ob_art_stubs + i * 16;
     }
     if (r.used == stub_count) throw ElfError("trampoline capacity exceeded");
-    r.slots[r.used] = std::make_shared<Binding>(Binding{library, std::move(method)});
+    const auto leaf = bind_integer(*library, method);
+    GeneralPlan plan;
+#ifndef OB_DISABLE_JNI_GENERAL
+    plan = GeneralPlan::bind(method);
+#endif
+    r.slots[r.used] = std::make_unique<Binding>(Binding{library, std::move(method), leaf, plan});
+    if (!library->gate) library->gate = &r.gates[r.used];
+    r.published[r.used].store(library->gate, std::memory_order_release);
     return ob_art_stubs + r.used++ * 16;
 }
 
@@ -325,31 +382,31 @@ void* ob::art::register_target(GuestProcess& process, Method method) {
 }
 
 extern "C" ob::U64 ob_art_enter(unsigned index, const HostArgs* host) noexcept {
-    std::shared_ptr<Binding> binding;
+    OB_SAMPLE_CALL(index);
+    Kind kind = Kind::Critical;
     try {
         auto& r = registry();
-        {
-            std::scoped_lock guard(r.lock);
-            if (index >= r.used || !r.slots[index]) throw ElfError("expired JNI trampoline");
-            binding = r.slots[index];
-            ++binding->library->active;
-        }
+        if (index >= stub_count) throw ElfError("invalid JNI trampoline");
+        Gate::Lease lease(r.published[index].load(std::memory_order_acquire));
+        const auto& binding = r.slots[index];
+        kind = binding->method.kind;
         const auto& lib = binding->library;
-        struct ActiveCall {
-            Library& library;
-            ~ActiveCall() { --library.active; }
-        } active{*lib};
-        return ob::art::invoke(lib->process, lib->handles, threads.get(lib), binding->method, *host);
+        const auto thread = threads.get(lib);
+        OB_SAMPLE_POINT(Dispatch);
+        U64 value;
+        if (binding->leaf && lib->process.try_integer(thread, binding->leaf, host->gpr, value))
+            return binding->method.shorty.front() == 'I' ? U64(static_cast<jint>(value)) : value;
+        return ob::art::invoke(lib->process, lib->handles, thread, binding->method, binding->plan, *host);
     } catch (const std::exception& e) { error(e.what()); }
     catch (...) { error("unexpected JNI dispatcher error"); }
-    if (binding && binding->method.kind == Kind::Regular) {
+    if (kind == Kind::Regular) {
         auto* env = reinterpret_cast<JNIEnv*>(host->gpr[0]);
         if (env && !env->ExceptionCheck()) {
             auto cls = env->FindClass("java/lang/IllegalStateException");
             if (cls) env->ThrowNew(cls, last_error);
         }
     }
-    return binding && binding->method.kind == Kind::Load ? U64(JNI_ERR) : 0;
+    return kind == Kind::Load ? U64(JNI_ERR) : 0;
 }
 
 extern "C" {

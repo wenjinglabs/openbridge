@@ -51,6 +51,17 @@ public:
                 std::span<Byte> buffer = {}, U64 budget = 100000, GuestServices* services = nullptr);
     // RegisterNatives can name a static function with no dynamic symbol.
     bool executable(U64 address) const noexcept;
+    struct IntegerEntry {
+        friend class GuestProcess;
+        explicit operator bool() const { return bool(code); }
+    private:
+        Thread owner{};
+        NativeFunction::Leaf code;
+    };
+    IntegerEntry integer_entry(U64 address, unsigned inputs, unsigned wide, U64 budget) const;
+    bool try_integer(Thread thread, const IntegerEntry& entry, const U64 (&arguments)[6], U64& value);
+    Result call_general(Thread thread, U64 address, const CallFrame::General& args, AbiType returns,
+                        U64 budget, GuestServices* services);
     Result call_at(Thread thread, U64 address, std::span<const AbiValue> args, AbiType returns,
                    std::span<Byte> buffer = {}, U64 budget = 100000, GuestServices* services = nullptr);
     std::vector<Byte> read_tls(Thread thread, std::size_t module, std::string_view name);
@@ -69,9 +80,19 @@ private:
     U64 generation_{};
     struct ThreadState { U64 tp; Word fpsr{}; };
     ThreadState& thread_state(Thread thread);
-    Result staged(ThreadState& context, U64 address, std::span<const AbiValue> args, AbiType returns,
+    struct Inputs {
+        std::span<const AbiValue> typed;
+        const CallFrame::General* general;
+        CallFrame prepare(Machine& state, AbiType returns) const {
+            return general ? CallFrame::prepare_general(state, *general, returns)
+                           : CallFrame::prepare(state, typed, returns);
+        }
+    };
+    Result invoke_at(Thread thread, U64 address, Inputs args, AbiType returns,
+                     std::span<Byte> buffer, U64 budget, GuestServices* services);
+    Result staged(ThreadState& context, U64 address, Inputs args, AbiType returns,
                   std::span<Byte> buffer, U64 budget, GuestServices* services);
-    Result nested(U64 address, std::span<const AbiValue> args, AbiType returns,
+    Result nested(U64 address, Inputs args, AbiType returns,
                   U64 budget, GuestServices* services);
     mutable std::recursive_mutex lock_;
     unsigned depth_{};

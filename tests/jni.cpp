@@ -66,6 +66,17 @@ void argument_sources() {
 
 void test_jni() {
     argument_sources();
+    const auto regular = GeneralPlan::bind({"", "LILJI", Kind::Regular});
+    check(regular.count == 6 && regular.narrow == 0x24 && regular.refs == 0x0a &&
+          regular.result == AbiType::U64);
+    const auto critical = GeneralPlan::bind({"", "JJIJIII", Kind::Critical});
+    check(critical.count == 6 && critical.narrow == 0x3a && !critical.refs &&
+          critical.result == AbiType::I64);
+    for (auto shorty : {"IIIIIJ", "IF", "JID", "IIB", "IIZ", "IS", "JIC"})
+        check(!GeneralPlan::bind({"", shorty, Kind::Regular}).count);
+    check(!GeneralPlan::bind({"", "IL", Kind::Critical}).count);
+    check(!GeneralPlan::bind({"", "I", Kind::Load}).count);
+    check(!GeneralPlan::bind({"", "V", Kind::Unload}).count);
     std::vector<std::string> types;
     check(descriptor_shorty("(ILjava/lang/String;[[DLx/Y;)[B", &types) == "LILLL");
     check(types == std::vector<std::string>{"java/lang/String", "[[D", "x/Y"});

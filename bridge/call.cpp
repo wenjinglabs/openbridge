@@ -99,9 +99,8 @@ AbiValue parse_argument(std::string_view text) {
     return {type, negative ? U64(0) - n : n};
 }
 
-CallFrame CallFrame::prepare(Machine& s, std::span<const AbiValue> args, AbiType returns) {
+CallFrame CallFrame::save(const Machine& s, AbiType returns) {
     info(returns);
-    if (args.size() > max_arguments) throw AbiError("too many ABI arguments");
     if (s.sp - stack_base > region_size || (s.sp & 15)) throw AbiError("invalid caller SP");
     if (s.fault != Fault::None || s.pc == exit_pc) throw AbiError("missing clean guest entry");
     CallFrame frame;
@@ -109,6 +108,22 @@ CallFrame CallFrame::prepare(Machine& s, std::span<const AbiValue> args, AbiType
     frame.caller_sp_ = s.sp;
     std::copy_n(s.x.begin() + 18, frame.preserved_.size(), frame.preserved_.begin());
     for (unsigned i = 0; i < 8; ++i) frame.saved_d_[i] = s.v[i + 8].lo;
+    return frame;
+}
+
+CallFrame CallFrame::prepare_general(Machine& s, const General& args, AbiType returns) {
+    auto frame = save(s, returns);
+    frame.entry_sp_ = s.sp;
+    std::copy(args.begin(), args.end(), s.x.begin());
+    std::fill_n(s.v.begin(), 8, Vector128{});
+    s.exclusive = {};
+    s.x[30] = exit_pc;
+    return frame;
+}
+
+CallFrame CallFrame::prepare(Machine& s, std::span<const AbiValue> args, AbiType returns) {
+    if (args.size() > max_arguments) throw AbiError("too many ABI arguments");
+    auto frame = save(s, returns);
     std::array<U64, 8> registers{};
     std::array<Vector128, 8> vectors{};
     // Initialize used words and ABI alignment gaps only.

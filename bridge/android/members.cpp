@@ -15,28 +15,15 @@ void JavaHandles::remember_vm(JNIEnv* env) {
     if (!vm_ && env->GetJavaVM(&vm_) != JNI_OK) throw AbiError("JavaVM unavailable");
 }
 
-jclass JavaHandles::boot_class(JNIEnv* env, const char* descriptor) {
-    // Only bootstrap types can be shared across guest class loaders.
-    static constexpr std::string_view names[] = {
-        "java/lang/String", "[B", "[F", "[I", "[C", "[J", "[D", "[S", "[Z",
-        "[Ljava/lang/Object;", "java/lang/Throwable"
-    };
-    static_assert(std::size(names) == std::tuple_size_v<decltype(boot_classes_)>);
-    const std::string_view name(descriptor);
-    for (std::size_t i = 0; i < std::size(names); ++i) {
-        if (name != names[i]) continue;
-        auto& cached = boot_classes_[i];
-        if (!cached) {
-            remember_vm(env);
-            auto local = env->FindClass(descriptor);
-            if (!local) throw AbiError("Java class unavailable");
-            cached = static_cast<jclass>(env->NewGlobalRef(local));
-            env->DeleteLocalRef(local);
-            if (!cached) throw AbiError("cannot cache Java class");
-        }
-        return cached;
-    }
-    throw AbiError("expected a bootstrap class");
+jclass JavaHandles::load_boot_class(JNIEnv* env, BootType type) {
+    remember_vm(env);
+    auto local = env->FindClass(type.name());
+    if (!local) throw AbiError("Java class unavailable");
+    auto& cached = boot_classes_[type.index()];
+    cached = static_cast<jclass>(env->NewGlobalRef(local));
+    env->DeleteLocalRef(local);
+    if (!cached) throw AbiError("cannot cache Java class");
+    return cached;
 }
 
 U64 JavaHandles::keep(JNIEnv* env, jobject obj, bool weak) {

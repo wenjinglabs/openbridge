@@ -23,6 +23,31 @@ U64 slot(const Machine& s, unsigned i) {
     return value;
 }
 
+void general_arguments() {
+    Machine typed;
+    typed.x.fill(101);
+    typed.v.fill({47, 99});
+    const CallFrame::General values{0x50000, 0x7000000000010001ULL, ~U64(0), 0x123456789ULL};
+    const AbiValue args[]{AbiValue::integer(values[0]), AbiValue::integer(values[1]),
+                          AbiValue::integer(-1), AbiValue::integer(values[3])};
+    Machine direct = typed;
+    const auto a = CallFrame::prepare(typed, args, T::I32);
+    const auto b = CallFrame::prepare_general(direct, values, T::I32);
+    check(direct == typed && !b.stack_bytes(), "integer frame differs from typed frame");
+    direct.x[0] = typed.x[0] = 0x80000001;
+    direct.pc = typed.pc = exit_pc;
+    check(a.result(typed) == b.result(direct), "integer return mismatch");
+    ++direct.v[9].lo;
+    rejects([&] { b.result(direct); });
+    --direct.v[9].lo;
+    ++direct.x[18];
+    rejects([&] { b.result(direct); });
+    rejects([&] { CallFrame::prepare_general(direct, values, T::I32); });
+    direct.pc = text_base;
+    --direct.sp;
+    rejects([&] { CallFrame::prepare_general(direct, values, T::I32); });
+}
+
 void layout() {
     static_assert(AbiValue::integer(std::int8_t(-1)) == AbiValue{T::I8, ~U64(0)});
     static_assert(AbiValue::integer(std::uint32_t(42)) == AbiValue{T::U32, 42});
@@ -210,6 +235,7 @@ void transaction() {
 } // namespace
 
 void test_call() {
+    general_arguments();
     layout();
     floating();
     transaction();

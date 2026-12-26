@@ -39,12 +39,16 @@ AbiValue parse_argument(std::string_view text);
 class CallFrame {
 public:
     static constexpr std::size_t max_arguments = 256;
+    // Already canonicalized integer arguments, padded with zeros through X7.
+    using General = std::array<U64, 8>;
+    static CallFrame prepare_general(Machine& state, const General& args, AbiType returns);
     static CallFrame prepare(Machine& state, std::span<const AbiValue> args, AbiType returns);
     AbiValue result(const Machine& state) const;
     U64 entry_sp() const { return entry_sp_; }
     U64 stack_bytes() const { return caller_sp_ - entry_sp_; }
 private:
     CallFrame() = default;
+    static CallFrame save(const Machine& state, AbiType returns);
     U64 caller_sp_{}, entry_sp_{};
     AbiType returns_{};
     std::array<U64, 12> preserved_{};

@@ -15,6 +15,7 @@ void rejects(std::vector<Word> words, std::size_t offset) {
 }
 
 void test_functions();
+void test_leaves();
 void test_paged();
 void test_call();
 void test_link_session(const char* dir, const char* broken);
@@ -88,6 +89,7 @@ int main(int argc, char** argv) try {
     }
     require(argc == 1);
     test_functions();
+    test_leaves();
     test_paged();
     test_journal();
     test_memory();

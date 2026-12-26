@@ -173,6 +173,49 @@ void lifecycle(const std::filesystem::path& file, bool verify) {
     reject([&] { p.attach(); });
 }
 
+void integer_bindings(const std::filesystem::path& file) {
+    Samples observer;
+    GuestProcess p(file, {}, false);
+    p.observe(&observer);
+    const auto main = p.main_thread();
+    const auto entry = p.image().root().exports().at("hot_add").address;
+    const CallFrame::General regs{0xffffffffffffffffULL, 7};
+    reject<AbiError>([&] { p.call_general(main, entry, regs, AbiType::U64, 1, nullptr); });
+    auto expected = p.call_general(main, entry, regs, AbiType::U64, 2, nullptr);
+    check(expected.value.lo == 6 && expected.steps == 2, "short integer ABI");
+    check(!p.integer_entry(entry, 3, 3, 1) && !p.integer_entry(entry, 1, 1, 2) &&
+          !p.integer_entry(entry, 3, 1, 2), "leaf accepted wrong cost or width");
+    const auto fast = p.integer_entry(entry, 3, 3, 2);
+#ifdef OB_DISABLE_JIT_LEAVES
+    check(!fast, "disabled leaf");
+#else
+    const U64 input[6]{regs[0], regs[1]};
+    U64 value = 0;
+    const auto start = p.stats();
+    check(fast && p.try_integer(main, fast, input, value) && value == expected.value.lo,
+          "missing or incorrect compiled integer entry");
+    check(observer.steps == start.steps + expected.steps && observer.calls == start.calls + 1 &&
+          observer.journal.completed == start.journal.completed + 1, "missing integer telemetry");
+    observer.verify(p);
+    const auto other = p.attach();
+    check(p.try_integer(other, fast, input, value), "missing attached thread");
+    p.detach(other);
+    reject([&] { p.try_integer(other, fast, input, value); });
+    GuestProcess second(file, {}, false);
+    check(!second.try_integer(second.main_thread(), fast, input, value), "cross-process leaf");
+    second.close();
+    p.close();
+    reject([&] { p.try_integer(main, fast, input, value); });
+#endif
+    for (bool verify : {false, true}) {
+        GuestProcess staged(file, {}, verify, 100000, GuestProcess::Checkpoint::FullCopy);
+        check(!staged.integer_entry(entry, 3, 3, 2), "staged leaf");
+        auto result = staged.call_general(staged.main_thread(), entry, regs, AbiType::U64, 2, nullptr);
+        check(result.value == expected.value && result.steps == expected.steps, "staged short integer ABI");
+        staged.close();
+    }
+}
+
 void parallel(const std::filesystem::path& file, bool verify) {
     Samples observer;
     GuestProcess p(file, {}, verify);
@@ -271,6 +314,7 @@ void page_samples(const std::filesystem::path& file, bool verify) {
 } // namespace
 
 void test_process(const char* dir) {
+    integer_bindings(std::filesystem::path(dir) / "libhot.so");
     page_samples(std::filesystem::path(dir) / "libpaged.so", true);
     page_samples(std::filesystem::path(dir) / "libpaged.so", false);
     std::cout << "PASS: live page cache shrink, grow, clear, rollback, torn command and observer detach\n";

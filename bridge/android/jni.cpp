@@ -1,4 +1,5 @@
 #include "jni.hpp"
+#include "art_profile.hpp"
 #include "arguments.hpp"
 #include "members.hpp"
 #include "buffers.hpp"
@@ -29,7 +30,7 @@ auto tables() {
         put(env_table + i, GuestServices::base + i);
     for (std::size_t i = 0; i < sizeof(JNIInvokeInterface); i += 8)
         put(vm_table + i, vm_gate + i);
-    return std::make_shared<const std::vector<Byte>>(std::move(bytes));
+    return bytes;
 }
 
 std::string string_bytes(const Machine& state, U64 address, bool ascii_only) {
@@ -74,7 +75,7 @@ class JniCall final : public GuestServices {
     JNIEnv* env_;
     JavaVM* vm_;
     U64 checked_ref_ = 0;
-    std::string_view checked_descriptor_;
+    Byte checked_type_{};
     U64 sized_ref_ = 0;
     jsize cached_length_ = 0;
 
@@ -153,27 +154,28 @@ class JniCall final : public GuestServices {
         if (bytes.empty()) throw AbiError("invalid JNI output address");
         std::memcpy(bytes.data(), &value, sizeof(value));
     }
-    bool instance(U64 ref, jobject obj, const char* desc) {
+    bool instance(U64 ref, jobject obj, BootType desc) {
         // Only cache an exact type test on a live token within this JniCall.
-        if (obj && ref && ref == checked_ref_ && checked_descriptor_ == desc) return true;
+        if (obj && ref && ref == checked_ref_ && checked_type_ == desc.index()) return true;
         auto cls = handles_.boot_class(env_, desc);
         const bool ok = obj && env_->IsInstanceOf(obj, cls);
         if (ok) {
             checked_ref_ = ref;
-            checked_descriptor_ = desc;
+            checked_type_ = desc.index();
         }
         return ok;
     }
-    template<class T> T cast(U64 ref, const char* desc) {
+    template<class T> T cast(U64 ref, BootType desc) {
         jobject obj = object(ref);
         if (!instance(ref, obj, desc)) throw AbiError("JNI object type mismatch");
         return static_cast<T>(obj);
     }
     jarray array(U64 ref, char* tag = nullptr) {
         jobject obj = object(ref);
-        for (const auto desc : {"[I", "[B", "[C", "[J", "[F", "[D", "[S", "[Z", "[Ljava/lang/Object;"})
+        static constexpr BootType arrays[]{"[I", "[B", "[C", "[J", "[F", "[D", "[S", "[Z", "[Ljava/lang/Object;"};
+        for (const auto desc : arrays)
             if (instance(ref, obj, desc)) {
-                if (tag) *tag = desc[1];
+                if (tag) *tag = desc.tag();
                 return static_cast<jarray>(obj);
             }
         throw AbiError("expected Java array");
@@ -326,7 +328,7 @@ class JniCall final : public GuestServices {
     }
 
     template<class T, class A, auto create, auto get, auto set>
-    U64 primitive(Machine& s, const char* desc, unsigned op) {
+    U64 primitive(Machine& s, BootType desc, unsigned op) {
         if (op == 0) {
             auto n = static_cast<jsize>(s.x[1]);
             primitive_bytes(n, sizeof(T));
@@ -334,11 +336,11 @@ class JniCall final : public GuestServices {
             return token((env_->*create)(n));
         }
         if (op == 4) {
-            release_elements(s, desc[1]);
+            release_elements(s, desc.tag());
             return 0;
         }
         const auto a = cast<A>(s.x[1], desc);
-        if (op == 3) return get_elements(s, a, desc[1], sizeof(T));
+        if (op == 3) return get_elements(s, a, desc.tag(), sizeof(T));
         const auto length = length_of(s.x[1], a);
         const jsize start = static_cast<jsize>(s.x[2]), count = static_cast<jsize>(s.x[3]);
         if (start < 0 || count < 0 || start > length || count > length - start) {
@@ -552,12 +554,16 @@ public:
     void prepare(Machine& state) override {
         static const auto table = tables();
         Region region{env_addr, false, {}};
-        region.shared = table;
+        // The immutable table lives for the lifetime of the plugin. Alias
+        // without a control block so a call needs no refcount operations.
+        using Shared = decltype(region.shared);
+        region.shared = Shared(Shared{}, &table);
         table_region = state.regions.size();
         state.regions.push_back(std::move(region));
     }
 
     void invoke(Machine& state) override {
+        OB_SAMPLE_SERVICE();
         if (state.pc == vm_gate + offsetof(JNIInvokeInterface, GetEnv)) {
             if (state.x[0] != vm_addr || (!vm_ && (!env_ || env_->GetJavaVM(&vm_) != JNI_OK)))
                 throw AbiError("invalid guest JavaVM");
@@ -738,12 +744,28 @@ public:
 } // namespace
 
 U64 invoke(GuestProcess& process, JavaHandles& handles, GuestProcess::Thread thread,
-           const Method& method, const HostArgs& host) {
+           const Method& method, GeneralPlan plan, const HostArgs& host) {
     const bool lifecycle = method.kind == Kind::Load || method.kind == Kind::Unload;
     const bool critical = method.kind == Kind::Critical;
     auto* env = lifecycle || critical ? nullptr : reinterpret_cast<JNIEnv*>(host.gpr[0]);
     auto* vm = lifecycle ? reinterpret_cast<JavaVM*>(host.gpr[0]) : nullptr;
     JniCall services(process, handles, env, vm, method.shorty.front() == 'L');
+    if (plan.count) {
+        CallFrame::General regs{};
+        if (!critical) regs[0] = env_addr;
+        for (unsigned i = critical ? 0 : 1; i < plan.count; ++i) {
+            const auto bits = host.gpr[i];
+            const auto mask = 1u << i;
+            if (plan.refs & mask) regs[i] = services.token(reinterpret_cast<jobject>(bits));
+            else if (plan.narrow & mask) regs[i] = U64(static_cast<jint>(bits));
+            else regs[i] = bits;
+        }
+        OB_SAMPLE_POINT(Arguments);
+        const auto value = process.call_general(thread, method.address, regs, plan.result, call_budget,
+                                                critical ? nullptr : &services).value.lo;
+        OB_SAMPLE_POINT(Commit);
+        return method.shorty.front() == 'L' ? reinterpret_cast<U64>(services.result()) : value;
+    }
     Scratch<AbiValue> args(method.shorty.size() + 1);
     auto* first = args.data();
     auto* next = first;
@@ -771,9 +793,10 @@ U64 invoke(GuestProcess& process, JavaHandles& handles, GuestProcess::Thread thr
     const char result = method.shorty.front();
     // Budgets include libc, allocation and JNI transfer costs. Even an empty
     // deflate stream needs more than 200k units to initialize NDK zlib.
-    constexpr U64 call_budget = 16'000'000;
+    OB_SAMPLE_POINT(Arguments);
     const auto value = process.call_at(thread, method.address, {first, next}, type(result), {}, call_budget,
                                        critical ? nullptr : &services).value.lo;
+    OB_SAMPLE_POINT(Commit);
     return result == 'L' ? reinterpret_cast<U64>(services.result()) : value;
 }
 } // namespace ob::art

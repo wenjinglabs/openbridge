@@ -54,10 +54,10 @@ bool NativeFunction::jit_fma3() noexcept {
 #endif
 }
 
-NativeFunction::NativeFunction(std::shared_ptr<const Program> program, unsigned block_limit)
-    : program_(std::move(program)), block_limit_(block_limit), executable_(lower()) {}
+NativeFunction::NativeFunction(std::shared_ptr<const Program> program, unsigned block_limit, bool compile_leaves)
+    : program_(std::move(program)), block_limit_(block_limit), executable_(lower(compile_leaves)) {}
 
-std::vector<Byte> NativeFunction::lower() {
+std::vector<Byte> NativeFunction::lower(bool compile_leaves) {
     using Kind = Program::Kind;
     static_assert(std::is_standard_layout_v<Machine> && offsetof(Machine, x) == 0);
     if (!program_) throw std::invalid_argument("missing program");
@@ -758,6 +758,7 @@ std::vector<Byte> NativeFunction::lower() {
         const Word displacement = Word(label(fix.target) - (fix.offset + 4));
         std::memcpy(out.data() + fix.offset, &displacement, sizeof(displacement));
     }
+    if (compile_leaves && !program_->paged_) lower_leaves(out, head);
     return out;
 }
 
@@ -808,12 +809,12 @@ void Execution::add(std::span<const Word> words, U64 base) {
     programs_.push_back(std::make_shared<const Program>(words, base));
 }
 
-void Execution::compile(unsigned block_limit, std::size_t page_limit) {
+void Execution::compile(unsigned block_limit, std::size_t page_limit, bool compile_leaves) {
     if (!block_limit || block_limit > NativeFunction::max_block) throw std::invalid_argument("invalid JIT block size");
     std::vector<std::unique_ptr<NativeFunction>> staged;
     std::size_t bytes = 0, mapped = 0;
     for (const auto& program : programs_) {
-        auto fn = std::make_unique<NativeFunction>(program, block_limit);
+        auto fn = std::make_unique<NativeFunction>(program, block_limit, compile_leaves && !pages_);
         bytes += fn->size();
         mapped += fn->mapped_size();
         staged.push_back(std::move(fn));
@@ -839,7 +840,8 @@ std::size_t Execution::decoded_bytes() const {
 
 std::size_t Execution::entry_bytes() const {
     std::size_t total = pages_ ? page_stats().entry_bytes : 0;
-    for (const auto& fn : native_) total += fn->entries_.capacity() * sizeof(fn->entries_[0]);
+    for (const auto& fn : native_) total += fn->entries_.capacity() * sizeof(fn->entries_[0])
+                                        + fn->leaves_.capacity() * sizeof(fn->leaves_[0]);
     return total;
 }
 

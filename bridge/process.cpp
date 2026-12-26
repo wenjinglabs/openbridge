@@ -1,4 +1,5 @@
 #include "process.hpp"
+#include "art_profile.hpp"
 #include <algorithm>
 #include <atomic>
 
@@ -25,7 +26,11 @@ GuestProcess::GuestProcess(const std::filesystem::path& library, const std::file
     : main_(new_id()), verify_(verify), checkpoint_(checkpoint) {
     image_.load(library, directory);
     code_ = image_.decode();
+#ifdef OB_DISABLE_JIT_LEAVES
     code_.compile();
+#else
+    code_.compile(NativeFunction::max_block, Execution::cache_limit, !verify && checkpoint == Checkpoint::Journal);
+#endif
     memory_.remaining = startup_budget;
     image_.begin(memory_, code_);
     steps_ = startup_budget - memory_.remaining;
@@ -84,9 +89,47 @@ bool GuestProcess::executable(U64 address) const noexcept {
     return false;
 }
 
+GuestProcess::IntegerEntry GuestProcess::integer_entry(U64 address, unsigned inputs, unsigned wide, U64 budget) const {
+    // The eager text and the associated RX mappings are immutable. Binding
+    // already holds the registry lock, so never acquire the process lock here.
+    IntegerEntry entry;
+    for (const auto& fn : code_.native_) {
+        auto code = fn->leaf(address, inputs, wide);
+        if (code && code.steps() <= budget) {
+            entry.owner = main_;
+            entry.code = code;
+            break;
+        }
+    }
+    return entry;
+}
+
+bool GuestProcess::try_integer(Thread thread, const IntegerEntry& entry, const U64 (&args)[6], U64& value) {
+    std::scoped_lock guard(lock_);
+    if (depth_ || entry.owner != main_ || !entry.code) return false;
+    thread_state(thread); // also rejects detached threads and closed processes
+    value = entry.code.run(args);
+    ++calls_;
+    steps_ += entry.code.steps();
+    journal_.commit_read_only();
+    publish();
+    return true;
+}
+
 GuestProcess::Result GuestProcess::call_at(Thread thread, U64 address, std::span<const AbiValue> args,
                                            AbiType returns, std::span<Byte> buffer, U64 budget,
                                            GuestServices* services) {
+    return invoke_at(thread, address, {args, nullptr}, returns, buffer, budget, services);
+}
+
+GuestProcess::Result GuestProcess::call_general(Thread thread, U64 address, const CallFrame::General& args,
+                                                AbiType returns, U64 budget, GuestServices* services) {
+    return invoke_at(thread, address, {{}, &args}, returns, {}, budget, services);
+}
+
+GuestProcess::Result GuestProcess::invoke_at(Thread thread, U64 address, Inputs args,
+                                             AbiType returns, std::span<Byte> buffer, U64 budget,
+                                             GuestServices* services) {
     std::scoped_lock guard(lock_);
     auto& context = thread_state(thread);
     const auto tp = context.tp;
@@ -112,8 +155,10 @@ GuestProcess::Result GuestProcess::call_at(Thread thread, U64 address, std::span
     memory_.pc = address;
     prepare_buffer(memory_, buffer, budget);
     if (services) services->prepare(memory_);
-    const auto frame = CallFrame::prepare(memory_, args, returns);
+    const auto frame = args.prepare(memory_, returns);
+    OB_SAMPLE_POINT(Frame);
     code_.run(memory_, services);
+    OB_SAMPLE_POINT(Execution);
     const Result result{frame.result(memory_), budget - memory_.remaining};
     if (services) services->finish(result.value.lo);
     std::copy_n(memory_.data.begin(), buffer.size(), buffer.begin());
@@ -124,7 +169,7 @@ GuestProcess::Result GuestProcess::call_at(Thread thread, U64 address, std::span
     return result;
 }
 
-GuestProcess::Result GuestProcess::nested(U64 address, std::span<const AbiValue> args,
+GuestProcess::Result GuestProcess::nested(U64 address, Inputs args,
                                           AbiType returns, U64 budget, GuestServices* services) {
     // No second heap snapshot. A nested call grows the same guest stack and
     // sees its caller's uncommitted globals, TLS and heap. Only the registers
@@ -159,7 +204,7 @@ GuestProcess::Result GuestProcess::nested(U64 address, std::span<const AbiValue>
     s.remaining = allowance;
     s.pc = address;
     if (services) services->prepare(s);
-    const auto frame = CallFrame::prepare(s, args, returns);
+    const auto frame = args.prepare(s, returns);
     code_.run(s, services);
     const Result result{frame.result(s), allowance - s.remaining};
     if (services) services->finish(result.value.lo);
@@ -167,7 +212,7 @@ GuestProcess::Result GuestProcess::nested(U64 address, std::span<const AbiValue>
     return result;
 }
 
-GuestProcess::Result GuestProcess::staged(ThreadState& context, U64 address, std::span<const AbiValue> args,
+GuestProcess::Result GuestProcess::staged(ThreadState& context, U64 address, Inputs args,
                                           AbiType returns, std::span<Byte> buffer, U64 budget,
                                           GuestServices* services) {
     Machine work;
@@ -183,7 +228,7 @@ GuestProcess::Result GuestProcess::staged(ThreadState& context, U64 address, std
         if (verify_) throw AbiError("external services require single execution");
         services->prepare(work);
     }
-    const auto frame = CallFrame::prepare(work, args, returns);
+    const auto frame = args.prepare(work, returns);
     if (verify_) {
         Machine expected = work;
         code_.interpret(expected);
