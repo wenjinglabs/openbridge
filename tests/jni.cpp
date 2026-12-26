@@ -137,6 +137,17 @@ void test_jni() {
     for (unsigned i = 0; i < 65536; ++i) units.push_back(char16_t(i));
     const auto encoded = encode_utf(units);
     check(encoded.find('\0') == encoded.npos && decode_utf(encoded) == units);
+    check(encoded.size() == 127 + (2048 - 127) * 2 + (65536 - 2048) * 3);
+    for (auto text : {std::u16string_view{}, std::u16string_view(u"ASCII az~"),
+                      std::u16string_view(u"\x007f\x0080\x07ff\x0800\xd800\xdfff\0", 7)}) {
+        const std::vector<std::uint16_t> input(text.begin(), text.end());
+        const std::span<const std::uint16_t> source(input);
+        const auto n = utf_bytes(source);
+        std::vector<Byte> bytes(n + 2, 0xab);
+        write_utf(source, std::span(bytes).subspan(1, n));
+        check(bytes.front() == 0xab && bytes.back() == 0xab);
+        check(decode_utf({reinterpret_cast<const char*>(bytes.data() + 1), n}) == text);
+    }
     check(encode_utf(std::u16string_view(u"\0", 1)) == "\xc0\x80");
     check(encode_utf(u"\U0001F300") == "\xed\xa0\xbc\xed\xbc\x80");
     for (const auto bad : {"\xc0\x81", "\xc1\xbe", "\xe0\x80\x80", "\xf0\x9f\x8c\x80",

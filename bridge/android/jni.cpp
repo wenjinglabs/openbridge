@@ -90,6 +90,17 @@ class JniCall final : public GuestServices {
         return cached_length_;
     }
 
+    jsize array_length(U64 ref, jarray value) {
+#ifdef OB_DISABLE_JNI_BUFFERS
+        (void)ref;
+        return env_->GetArrayLength(value);
+#else
+        // Only after resolving a live reference. A loan may outlive the
+        // local frame in which it was created, but its token is never reused.
+        return length_of(ref, value);
+#endif
+    }
+
     void release(U64 ref) {
         if (ref) env_->DeleteLocalRef(refs_.remove(ref));
     }
@@ -237,6 +248,13 @@ class JniCall final : public GuestServices {
                 if (!count) return 0;
                 auto dst = s.write(s.x[4], size);
                 if (dst.empty()) throw AbiError("invalid JNI destination");
+#ifndef OB_DISABLE_JNI_TEXT
+                // A guest pointer may be misaligned even if the region itself is aligned.
+                if (reinterpret_cast<std::uintptr_t>(dst.data()) % alignof(jchar) == 0) {
+                    env_->GetStringRegion(str, start, count, reinterpret_cast<jchar*>(dst.data()));
+                    return 0;
+                }
+#endif
                 constexpr jsize chunk = 16384 / sizeof(jchar);
                 Scratch<jchar> values(std::min(count, chunk));
                 for (jsize i = 0; i < count; i += chunk) {
@@ -247,6 +265,18 @@ class JniCall final : public GuestServices {
                 }
                 return 0;
             }
+#ifndef OB_DISABLE_JNI_CHAR_LEASES
+            if (char_tag == 'T' && size >= 32 * 1024) {
+                // ART may expand compact strings into a fresh UTF-16 copy.
+                // A short ASCII prefix favors our reusable buffer. A later
+                // non-ASCII unit only changes the cost, never the result.
+                jchar prefix[16];
+                env_->GetStringRegion(str, 0, std::size(prefix), prefix);
+                if (env_->ExceptionCheck()) return 0;
+                if (std::any_of(std::begin(prefix), std::end(prefix), [](jchar c) { return c > 127; }))
+                    return buffers_.borrow_chars(s, env_, str, size);
+            }
+#endif
             return buffers_.borrow_into(s, char_tag, false, size, [&](std::span<Byte> dest) {
                 if (dest.empty()) return true;
                 env_->GetStringRegion(str, 0, length, reinterpret_cast<jchar*>(dest.data()));
@@ -257,12 +287,28 @@ class JniCall final : public GuestServices {
         Scratch<jchar> values(count);
         env_->GetStringRegion(str, start, count, values.data());
         if (env_->ExceptionCheck()) return 0;
+#ifndef OB_DISABLE_JNI_TEXT
+        const std::span<const jchar> units(values.data(), static_cast<std::size_t>(count));
+        const auto n = utf_bytes(units);
+        if (size_only) return n;
+        if (!region) return buffers_.borrow_into(s, 'U', false, n + 1, [&](std::span<Byte> dst) {
+            write_utf(units, dst.first(n));
+            dst[n] = 0;
+            return true;
+        });
+        if (n) {
+            auto dst = s.write(s.x[4], n);
+            if (dst.empty()) throw AbiError("invalid JNI destination");
+            write_utf(units, dst); // GetStringUTFRegion does not append a terminator.
+        }
+#else
         std::u16string units(count, 0);
         std::memcpy(units.data(), values.data(), count * 2);
         const auto bytes = encode_utf(units);
         if (size_only) return bytes.size();
         if (!region) return buffers_.borrow(s, 'U', false, bytes.c_str(), bytes.size() + 1);
         jni_copy_out(s, s.x[4], bytes.data(), bytes.size());
+#endif
         return 0;
     }
 
@@ -270,7 +316,7 @@ class JniCall final : public GuestServices {
     // allocations, cost checks, region bookkeeping and guest execution
     // occur outside that interval. The ARM caller always receives a copy.
     U64 get_elements(Machine& s, jarray a, U64 tag, std::size_t unit) {
-        const jsize count = env_->GetArrayLength(a);
+        const jsize count = array_length(s.x[1], a);
         const auto length = primitive_bytes(count, unit);
         jni_cost(s, count);
         return buffers_.borrow_into(s, tag, true, length, [&](std::span<Byte> dest) {
@@ -304,7 +350,7 @@ class JniCall final : public GuestServices {
             // buffer address. A Java array's size and class are immutable.
             const auto a = static_cast<jarray>(object(s.x[1]));
             if (!a) throw AbiError("missing JNI array on release");
-            jni_cost(s, env_->GetArrayLength(a));
+            jni_cost(s, array_length(s.x[1], a));
             if (data.empty()) return;
             auto* target = env_->GetPrimitiveArrayCritical(a, nullptr);
             if (!target) throw AbiError("cannot write back JNI array");
@@ -518,7 +564,7 @@ class JniCall final : public GuestServices {
 
 public:
     JniCall(GuestProcess& process, JavaHandles& handles, JNIEnv* env, JavaVM* vm, bool returns_object)
-        : buffers_(handles.spare_buffer), process_(process), handles_(handles),
+        : buffers_(handles.spare_buffer, loan_region), process_(process), handles_(handles),
           returns_object_(returns_object), env_(env), vm_(vm) {}
     ~JniCall() override {
         // A trap can bypass the guest's PopLocalFrame. Do not let these
@@ -556,8 +602,7 @@ public:
         Region region{env_addr, false, {}};
         // The immutable table lives for the lifetime of the plugin. Alias
         // without a control block so a call needs no refcount operations.
-        using Shared = decltype(region.shared);
-        region.shared = Shared(Shared{}, &table);
+        region.share(std::shared_ptr<const Byte>{}, table);
         table_region = state.regions.size();
         state.regions.push_back(std::move(region));
     }
@@ -701,7 +746,7 @@ public:
                 release_elements(state, 'P');
                 break;
             case offsetof(JNINativeInterface, GetArrayLength):
-                value = env_->GetArrayLength(array(state.x[1]));
+                value = array_length(state.x[1], array(state.x[1]));
                 break;
             case offsetof(JNINativeInterface, NewObjectArray):
                 value = new_object_array(state);

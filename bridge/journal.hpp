@@ -32,6 +32,7 @@ public:
     void invalidate() noexcept { first_.clear(); }
     void release() noexcept;
     void commit_read_only() noexcept { ++stats_.completed; }
+    bool temporary(std::size_t index) const noexcept { return index >= regions_; }
     Stats stats() const noexcept {
         auto result = stats_;
         result.retained_bytes = backup_.capacity() + undo_.capacity() * sizeof(Page)

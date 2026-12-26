@@ -1,5 +1,6 @@
 #pragma once
 #include "call.hpp"
+#include <type_traits>
 
 namespace ob::art {
 // JNI modified UTF-8 encodes UTF-16 *units*, including unpaired surrogates.
@@ -30,22 +31,44 @@ inline std::u16string decode_utf(std::string_view bytes) {
     return chars;
 }
 
-inline std::string encode_utf(std::u16string_view chars) {
-    std::string bytes;
-    bytes.reserve(chars.size());
+// JNI uses 1..3 bytes per UTF-16 unit, including two bytes for NUL.
+// Keep this count independent of the host VM's surrogate handling.
+template<class Unit>
+inline std::size_t utf_bytes(std::span<const Unit> chars) {
+    static_assert(sizeof(Unit) == 2 && std::is_unsigned_v<Unit>);
+    std::size_t n = chars.size();
+    for (const unsigned value : chars)
+        n += (value - 1u >= 127u) + (value >= 0x800u);
+    return n;
+}
+
+template<class Unit>
+inline void write_utf(std::span<const Unit> chars, std::span<Byte> bytes) {
+    // The caller supplies the exact size from utf_bytes, without a terminator.
+    if (bytes.size() == chars.size()) {
+        for (std::size_t i = 0; i < chars.size(); ++i) bytes[i] = Byte(chars[i]);
+        return;
+    }
+    std::size_t i = 0;
     for (const unsigned value : chars) {
         if (value > 0 && value < 0x80) {
-            bytes.push_back(char(value));
+            bytes[i++] = Byte(value);
         } else {
             if (value >= 0x800) {
-                bytes.push_back(char(0xe0 | (value >> 12)));
-                bytes.push_back(char(0x80 | ((value >> 6) & 63)));
+                bytes[i++] = Byte(0xe0 | (value >> 12));
+                bytes[i++] = Byte(0x80 | ((value >> 6) & 63));
             } else {
-                bytes.push_back(char(0xc0 | (value >> 6)));
+                bytes[i++] = Byte(0xc0 | (value >> 6));
             }
-            bytes.push_back(char(0x80 | (value & 63)));
+            bytes[i++] = Byte(0x80 | (value & 63));
         }
     }
+}
+
+inline std::string encode_utf(std::u16string_view chars) {
+    const auto units = std::span(chars);
+    std::string bytes(utf_bytes(units), '\0');
+    write_utf(units, {reinterpret_cast<Byte*>(bytes.data()), bytes.size()});
     return bytes;
 }
 } // namespace ob::art

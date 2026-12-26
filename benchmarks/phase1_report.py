@@ -163,14 +163,16 @@ def report(folder):
     return "\n".join(lines)+"\n", chart(results, len(trials))
 
 
-def chart(results, rounds):
+def chart(results, rounds, phase=1):
     from html import escape
+    heading = {1: "第一阶段", 2: "第二阶段"}[phase]
+    prior_label = {1: "优化版 1.x", 2: "2.0 第一阶段"}[phase]
     width, height = 1100, 622
     x, span, top = 240, 640, 172
     axis = max(100, max((int(m[k])//25+1)*25 for m in results for k in ("old_rate", "new_rate")))
     ink, muted, prior, current = "#122c44", "#465e74", "#879bb1", "#007a69"
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" aria-labelledby="title desc">',
-           '<title id="title">OpenBridge 2.0 第一阶段与 x86-64 原生吞吐量对照</title>',
+           f'<title id="title">OpenBridge 2.0 {heading}与 x86-64 原生吞吐量对照</title>',
            '<desc id="desc">'+escape("。".join(f"{m['name']}从 {m['old_rate']:.1f}% 到 {m['new_rate']:.1f}%" for m in results))+'</desc>',
            '<rect width="100%" height="100%" rx="18" fill="#f8fafc"/>',
            '<g font-family="Inter,Segoe UI,Microsoft YaHei,Noto Sans CJK SC,sans-serif">']
@@ -182,13 +184,13 @@ def chart(results, rounds):
     def bar(at, y, size, fill):
         svg.append(f'<rect x="{at}" y="{y}" width="{size:.2f}" height="14" rx="4" fill="{fill}"/>')
 
-    label(36, 40, "OPENBRIDGE   /   2.0     ·     PHASE 1", 15, current, 700)
+    label(36, 40, f"OPENBRIDGE   /   2.0     ·     PHASE {phase}", 15, current, 700)
     label(36, 83, "ARM64 转译能达到多少原生吞吐量？", 29, ink, 700)
     label(36, 116, "同源 x86-64 = 100%     ·     越长越快", 17, muted)
     bar(644, 102, 28, prior)
-    label(682, 115, "优化版 1.x", 17, muted, 600)
+    label(682, 115, prior_label, 17, muted, 600)
     bar(834, 102, 28, current)
-    label(872, 115, "2.0 第一阶段", 17, current, 600)
+    label(872, 115, f"2.0 {heading}", 17, current, 600)
     label(1060, 155, "新版额外耗时", 15, muted, 600, "end")
     for tick in range(0, axis+1, 25):
         left = x + tick*span/axis

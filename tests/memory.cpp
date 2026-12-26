@@ -196,6 +196,87 @@ void vector_loops() {
     }
 }
 
+void loan_windows() {
+    struct Loans final : GuestServices {
+        void prepare(Machine&) override {}
+        void invoke(Machine& s) override {
+            // Invalidate the entire mapping at the service. Reusing
+            // the previous span must fault, even at the same register base.
+            s.regions.at(loan_region).bytes.clear();
+            loan_region = ~std::size_t{};
+        }
+    } hints;
+    constexpr auto base = GuestServices::loan_begin;
+    constexpr Word load = 0xf9400001, store = 0xf9000002;
+    for (const Word op : {load, store, 0xa9400c01u, 0xa9000c02u, 0xf9400401u, 0xf9000402u}) {
+        const Word words[] = {op, ret};
+        Execution code;
+        code.add(words, text_base);
+        code.compile();
+        for (const unsigned n : {0u, 1u, 7u, 8u, 15u, 16u}) {
+            for (unsigned variant = 0; variant < 6; ++variant) {
+                Machine s;
+                s.regions.push_back({base, variant != 1, std::vector<Byte>(n, 42)});
+                hints.loan_region = variant == 5 ? 1 : 0;
+                if (variant == 2) s.regions[0].relro_end = base + 10;
+                if (variant == 3) s.exclusive = {base, 8};
+                s.x[0] = base + (variant == 4 ? 1 : 0);
+                s.x[2] = 71;
+                Machine expected(s);
+                code.interpret(expected);
+                code.run(s, &hints);
+                check(s == expected, "returned loan window mismatch");
+            }
+        }
+    }
+    Machine s;
+    s.regions.push_back({base, true, std::vector<Byte>(8, 3)});
+    hints.loan_region = 0;
+    WriteJournal log;
+    {
+        WriteJournal::Transaction tx(log, s);
+        // A persistent region cannot bypass rollback even with a bad hint.
+        Execution code;
+        const Word ops[] = {store, ret};
+        code.add(ops, text_base);
+        code.compile();
+        s.x[0] = base;
+        code.run(s, &hints);
+        check(s.fault == Fault::None && s.regions[0].bytes[0] == 0, "loan journal write");
+    }
+    check(s.regions[0].bytes[0] == 3 && log.stats().backup_bytes == 8, "loan journal rollback");
+    const Word stale[] = {load, 0xd63f00a0, load, 0xd65f00c0}; // BLR X5, RET X6
+    Execution code;
+    code.add(stale, text_base);
+    code.compile();
+    s.x[0] = base;
+    s.x[5] = GuestServices::base;
+    s.x[6] = exit_pc;
+    code.run(s, &hints);
+    check(s.fault == Fault::Read && s.pc == text_base + 8 && s.address == base, "stale loan survived release");
+
+    // A derived iterator resolves its span on the first miss. The next
+    // access, through the same slot, must still enforce the entire width
+    // and the immutable view, even if the backing region says writable.
+    const std::array<Byte, 16> values{12, 0, 0, 0, 0, 0, 0, 0, 39};
+    for (const auto op : {0xf9400522u, 0xf9400922u, 0xf9000522u}) {
+        Machine m;
+        m.x[0] = m.x[9] = base;
+        hints.loan_region = 0;
+        m.regions.push_back({base, true, {}});
+        m.regions[0].share(std::shared_ptr<const Byte>{}, values);
+        check(m.write(base, 1).empty(), "writable lease");
+        const Word cases[] = {0xf9400121, op, ret}; // LDR X1,[X9], then load or store
+        Execution reads;
+        reads.add(cases, text_base);
+        reads.compile();
+        auto expected = m;
+        reads.interpret(expected);
+        reads.run(m, &hints);
+        check(m == expected && m.x[1] == 12 && values[8] == 39, "derived loan iterator");
+    }
+}
+
 void transactions() {
     // Alternate between a preexisting allocation (journaled), a new one,
     // and the input buffer. Store through SP and frame pointer too.
@@ -258,6 +339,7 @@ void test_memory() {
     const unsigned count = boundary_cases();
     windows();
     vector_loops();
+    loan_windows();
     transactions();
-    std::cout << "PASS: " << count << " memory comparisons, stack, reservations, heap windows and rollback\n";
+    std::cout << "PASS: " << count << " memory comparisons, stack, reservations, heap/loan windows and rollback\n";
 }

@@ -5,6 +5,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 
 namespace ob {
 namespace runtime {
@@ -25,9 +26,21 @@ struct Region {
     std::vector<Byte> bytes;
     U64 relro_start{}, relro_end{};
     bool is_tls = false;
-    // Immutable ELF pages are shared by the template, execution and checkpoints.
-    std::shared_ptr<const std::vector<Byte>> shared{};
-    std::span<const Byte> view() const noexcept { return shared ? *shared : bytes; }
+    // The alias owns immutable ELF bytes, a static service table, or a
+    // temporary read-only JNI view. The latter is never checkpointed.
+    Word shared_size{};
+    std::shared_ptr<const Byte> shared{};
+    template<class Owner>
+    void share(const std::shared_ptr<Owner>& owner, std::span<const Byte> view) {
+        if (view.size() > ~Word{}) throw std::length_error("shared region too large");
+        shared_size = Word(view.size());
+        shared = std::shared_ptr<const Byte>(owner, view.data());
+    }
+    bool can_write() const noexcept { return writable && !shared; }
+    std::span<const Byte> view() const noexcept {
+        if (shared) return {shared.get(), shared_size};
+        return bytes;
+    }
     bool operator==(const Region&) const = default;
 };
 
@@ -158,6 +171,18 @@ private:
             real = {};
             real.lanes = 1;
         }
+        bool needs_fp() const noexcept {
+            if (kind != Kind::Floating) return kind == Kind::Status && !scalar.flags;
+            // These use only integer/bit operations, including the software
+            // conversions that update FPSR explicitly. Comparisons in the
+            // x64 backend use COMIS/UCOMIS and do require guest controls.
+            switch (fp) {
+                case FloatOp::Constant: case FloatOp::Select: case FloatOp::Move:
+                case FloatOp::Neg: case FloatOp::Abs: case FloatOp::FromBits:
+                case FloatOp::ToBits: case FloatOp::FromInt: case FloatOp::ToInt: return false;
+                default: return true;
+            }
+        }
         Block::Inst as_alu() const {
             return {alu, width == 8, rd, rn, rm, imm, U64(0xffff) << shift, scalar.immediate};
         }
@@ -191,6 +216,7 @@ private:
 };
 
 struct GuestServices;
+struct FpControl;
 class NativeFunction {
 public:
     static constexpr unsigned max_block = 64;
@@ -235,6 +261,8 @@ private:
         static constexpr std::size_t slot(unsigned rn) { return rn % count; }
         std::array<Span, count> spans;
         const Program* program;
+        FpControl* fp;
+        Span loan;
     };
     static void select_window(Machine& state, Span& span, U64 address) noexcept;
     // Zero for success, or one plus the block's unused instruction count.
@@ -253,6 +281,7 @@ private:
     void lower_leaves(std::vector<Byte>& out, std::span<const Byte> heads);
     std::size_t blocks_{};
     bool memory_sites_{};
+    bool lazy_fp_{};
     std::vector<Byte> lower(bool compile_leaves);
     static bool emit_neon(std::vector<Byte>& out, const Program::Instruction& op, unsigned cached);
     static void emit_simd(std::vector<Byte>& out, const Program::Instruction& op);
@@ -267,6 +296,10 @@ struct GuestServices {
     // Optional immutable, non-overlapping service table installed by prepare.
     // An index survives region vector growth and nested calls.
     std::size_t table_region = ~std::size_t{};
+    // Optional disjoint, temporary storage returned in X0. Services must
+    // withdraw this hint on release. Never cache a host pointer here.
+    static constexpr U64 loan_begin = 0x1000000000000000ULL, loan_end = 0x2000000000000000ULL;
+    std::size_t loan_region = ~std::size_t{};
     virtual ~GuestServices() = default;
     // Opt-in only. Persistent memory and stack changes must use Machine::write.
     // May append temporary regions, but never move/remove existing regions or

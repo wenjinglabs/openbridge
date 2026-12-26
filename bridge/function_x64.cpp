@@ -1,6 +1,7 @@
 #include "function.hpp"
 #include "runtime.hpp"
 #include "fp_env.hpp"
+#include "journal.hpp"
 #include "x64_encoding.hpp"
 #include <algorithm>
 #include <cstddef>
@@ -92,6 +93,11 @@ std::vector<Byte> NativeFunction::lower(bool compile_leaves) {
     memory_sites_ = std::any_of(code.begin(), code.end(), [](const auto& op) {
         return op.kind == Kind::Memory || op.kind == Kind::Atomic;
     });
+#ifndef OB_DISABLE_JIT_LAZY_FP
+    // Calls into a service leave this dispatch, even when adjacent guest
+    // functions in the same image do not touch floating-point state.
+    lazy_fp_ = program_->uses_fp_ && memory_sites_ && indirect;
+#endif
     static_assert(alignof(Machine) >= 16 && offsetof(Machine, v) % 16 == 0 && sizeof(Vector128) == 16);
     const bool vectors = std::any_of(code.begin(), code.end(), [](const auto& op) {
         return op.kind == Kind::Neon || op.kind == Kind::Simd || op.kind == Kind::Floating ||
@@ -254,6 +260,16 @@ std::vector<Byte> NativeFunction::lower(bool compile_leaves) {
             bytes({0xb8}); emit(((end - i) << 16) | (i * 4));
             bytes({0x48, 0x83, 0xed, Byte(end - i)}); // sub rbp,block_length
             branch(0x82, budget); // borrow: restore budget and resume at this block
+            if (lazy_fp_ && std::any_of(code.begin() + i, code.begin() + end,
+                                        [](const auto& item) { return item.needs_fp(); })) {
+                // All direct and indirect edges enter through block heads.
+                // Install guest controls before any FP operation, including
+                // the vector helper. The outer RAII guard owns restoration.
+                static_assert(offsetof(FpControl, previous) == 0 && offsetof(FpControl, defaults) == 4);
+                bytes({0x49, 0x8b, 0x84, 0x24}); emit(offsetof(Window, fp)); // mov rax,[r12+fp]
+                bytes({0x83, 0x38, 0xff, 0x75, 7}); // cmp [rax],-1; jne ready
+                bytes({0x0f, 0xae, 0x18, 0x0f, 0xae, 0x50, 4}); // stmxcsr [rax]; ldmxcsr [rax+4]
+            }
             if (end - i == 8 && end < code.size() && op.kind == Kind::Alu) {
                 if (auto transform = vector_loop(&op, i)) {
 #ifdef _WIN32
@@ -768,21 +784,39 @@ void NativeFunction::run(Machine& s) const {
 }
 
 void NativeFunction::run_region(Machine& s, const GuestServices* services) const {
-    GuestFpEnv environment(program_->uses_fp_, s.fpsr);
+    GuestFpEnv environment(program_->uses_fp_ && !lazy_fp_, s.fpsr);
     using Entry = void (*)(Machine*, const Byte*, Window*);
     Window window;
     if (memory_sites_) {
         window.program = program_.get();
+        window.fp = environment.control();
         Span input{};
         if (!s.data_size && services && services->table_region < s.regions.size()) {
             const auto& table = s.regions[services->table_region];
             if (table.shared && !table.writable && table.base > 32 &&
-                table.base <= ~U64{} - table.shared->size())
-                input = {table.base, table.shared->size(), 0, table.shared->data()};
+                table.base <= ~U64{} - table.shared_size)
+                input = {table.base, table.shared_size, 0, table.shared.get()};
         } else {
             select_window(s, input, data_base);
         }
         window.spans.fill(input);
+#ifndef OB_DISABLE_JIT_LOANS
+        // A JNI loan may disappear at the next service call. Reacquire its
+        // backing only for this dispatch, after any vector reallocations.
+        window.loan.readable = 0;
+        if (services && services->loan_region < s.regions.size()) {
+            const auto i = services->loan_region;
+            const auto& loan = s.regions[i];
+            const auto view = loan.view();
+            const auto size = view.size();
+            if (loan.base == s.x[0] && loan.base >= GuestServices::loan_begin &&
+                loan.base < GuestServices::loan_end && size <= GuestServices::loan_end - loan.base &&
+                size && !loan.relro_end && (!s.journal || s.journal->temporary(i))) {
+                window.loan = {loan.base, size, loan.can_write() ? size : 0, view.data()};
+                window.spans[Window::slot(0)] = window.loan;
+            }
+        }
+#endif
     }
     const auto start = reinterpret_cast<Entry>(executable_.page_);
     const auto page = static_cast<const Byte*>(executable_.page_);

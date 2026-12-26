@@ -121,10 +121,18 @@ U64 NativeFunction::checked_memory(Machine* state, Window* window, Word site) no
     if (op.kind == Program::Kind::Atomic) {
         if (Program::atomic(state, &op)) return 0;
     } else {
-        if (op.rn != 31 && !state->heap.blocks_.empty()) {
+        if (op.rn != 31) {
             const auto base = state->x[op.rn];
             auto& span = window->spans[Window::slot(op.rn)];
-            select_window(*state, span, op.mem.post ? base : Program::updated_address(*state, op, base));
+            const auto address = op.mem.post ? base : Program::updated_address(*state, op, base);
+#ifndef OB_DISABLE_JIT_LOANS
+            // Compilers often copy a returned pointer to a post-indexed
+            // iterator. Seed its slot, but perform this access via slow().
+            if (window->loan.readable && address - window->loan.base < window->loan.readable)
+                span = window->loan;
+            else
+#endif
+            if (!state->heap.blocks_.empty()) select_window(*state, span, address);
         }
         if (Program::slow(state, &op)) return 0;
     }

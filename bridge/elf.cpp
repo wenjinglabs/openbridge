@@ -522,8 +522,9 @@ ElfImage::ElfImage(View file, U64 load_bias) : load_bias_(load_bias) {
     }
     for (auto& region : segments_) {
         if (!region.writable) {
-            region.shared = std::make_shared<const std::vector<Byte>>(std::move(region.bytes));
-            if (region.base == text_address_) text_ = region.shared;
+            const auto owner = std::make_shared<const std::vector<Byte>>(std::move(region.bytes));
+            region.share(owner, *owner);
+            if (region.base == text_address_) text_ = owner;
         }
     }
 }

@@ -61,7 +61,7 @@ auto guest_bytes(State& state, U64 addr, std::size_t count) noexcept {
         const auto size = region.view().size();
         if (!fits(off, size)) continue;
         if constexpr (writing) {
-            if (!region.writable || region.shared ||
+            if (!region.can_write() ||
                 (addr < region.relro_end && addr + count > region.relro_start)) return View{};
             if (state.journal && !state.journal->save(region, &region - state.regions.data(), off, count))
                 return View{};
@@ -107,7 +107,11 @@ Program::Program(std::span<const Word> words, U64 base, U64 region_base,
     for (std::size_t i = 0; i < words.size(); ++i) {
         try {
             auto op = decode_word(words[i], i, words.size(), region_base, region_bytes);
+#ifdef OB_DISABLE_JIT_LAZY_FP
             if (op.kind == Kind::Floating || (op.kind == Kind::Status && !op.scalar.flags)) uses_fp_ = true;
+#else
+            if (op.needs_fp()) uses_fp_ = true;
+#endif
             code_.push_back(op);
         } catch (const DecodeError&) {
             if (!paged_) throw;

@@ -137,6 +137,24 @@ void floating() {
     const unsigned restored = _mm_getcsr();
     _mm_setcsr(previous);
     check(restored == custom && !s.fpsr && s.v[0] == Vector128{2, 0} && s.v[31] == s.v[0], "MXCSR or upper lanes");
+    // A mixed region can begin with plain memory and enter an FP block
+    // through BR, including an interior target or an interpreter tail.
+    for (unsigned dest : {2u, 3u, 4u, 6u, 7u}) {
+        for (unsigned budget = 0; budget <= 10; ++budget) {
+            s = Machine{};
+            s.remaining = budget;
+            s.x[0] = stack_base;
+            s.x[5] = text_base + 4 * dest;
+            s.v[0].lo = 0x3f800000;
+            s.fpsr = Machine::fpsr_qc;
+            _mm_setcsr(custom);
+            execute(s, {0xf9400004, 0xd61f00a0, 0x1e211802, 0xd53b4422,
+                        0xd51b443f, 0x14000001, 0xd53b4423, 0xd65f03c0});
+            const auto caller = _mm_getcsr();
+            _mm_setcsr(previous);
+            check(caller == custom, "mixed-region JIT leaked MXCSR");
+        }
+    }
     s = Machine{};
     s.v[0] = {0x7f800001, 37};
     s.v[1] = {0x80000000, 53};

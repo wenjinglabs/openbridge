@@ -35,7 +35,7 @@ void WriteJournal::begin(Machine& state) {
 
 bool WriteJournal::save(const Region& region, std::size_t index, std::size_t offset,
                         std::size_t length) noexcept {
-    if (index >= regions_) return true; // JNI tables and borrowed buffers
+    if (temporary(index)) return true; // JNI tables and borrowed buffers
     return record(region.bytes, std::span<Byte>(saved_).subspan(first_[index]), index, offset, length, false);
 }
 

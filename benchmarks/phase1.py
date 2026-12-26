@@ -35,7 +35,7 @@ def parse(text, arm, count):
     return dict(isa=isa, batch_ns=data, load_ns=load, before_kib=before, after_kib=after)
 
 
-def measure(args):
+def run_art(args, files, calls, warmups, offsets, entry, parse_run, suffix=""):
     def adb(*cmd):
         result = subprocess.run(["adb", "-s", args.serial, *cmd], capture_output=True, timeout=120)
         if result.returncode:
@@ -49,8 +49,6 @@ def measure(args):
 
     require(sh("getprop ro.dalvik.vm.native.bridge") in ("0", ""), "use a stock reference AVD")
     require(sh("getprop ro.product.cpu.abi") == "x86_64", "use an x86_64 device")
-    files = {"standalone.dex": BUILD/"standalone/classes.dex",
-             "arm.apk": BUILD/"arm.apk", "x64.apk": BUILD/"x64.apk"}
     labels = ["native", "previous", "candidate"]
     files["previous/libopenbridge.so"] = args.previous
     files["candidate/libopenbridge.so"] = args.candidate
@@ -58,6 +56,57 @@ def measure(args):
         labels.append(f"variant{i}")
         files[labels[-1]+"/libopenbridge.so"] = extra
 
+    hashes = {name:sha(path) for name, path in files.items()}
+    workspace = "/data/local/tmp/ob-art-" + uuid4().hex
+    cwd = f"cd {workspace} && "
+    report = dict(format=1, environment="standalone-art", api=int(sh("getprop ro.build.version.sdk")),
+                  cpus=int(sh("nproc")), check_jni=args.check_jni, pinned_cpu=1, profile=args.profile,
+                  sha256=hashes, calls=calls,
+                  warmups=warmups, samples=args.samples, rounds=[])
+    sh("umask 077 && mkdir "+workspace)
+    try:
+        sh(cwd+"mkdir arm64-v8a x86_64 "+" ".join(labels)+" && "
+           "cp /apex/com.android.art/bin/dalvikvm64 . && chmod 500 dalvikvm64")
+        for name, path in files.items():
+            adb("push", str(path), workspace+"/"+name)
+            require(sh(cwd+"sha256sum "+name).split()[0] == hashes[name], "file mismatch")
+        for r in range(args.rounds):
+            offset = r % offsets
+            order = labels[r % len(labels):]+labels[:r % len(labels)]
+            if r // len(labels) % 2:
+                order.reverse()
+            runs = {}
+            for label in order:
+                arm = label != "native"
+                apk, abi = ("arm", "arm64-v8a") if arm else ("x64", "x86_64")
+                flags = "-Xcheck:jni " if args.check_jni else ""
+                if arm:
+                    flags += "-Xforce-nb-testing -XX:NativeBridge=libopenbridge.so "
+                classpath = f":{workspace}/{apk}.apk" if apk+".apk" in files else ""
+                text = sh(cwd+f"export LD_LIBRARY_PATH={workspace}/{label} && "
+                          f"exec taskset 2 ./dalvikvm64 {flags}-Djava.library.path={workspace}/{abi} "
+                          f"-cp {workspace}/standalone.dex{classpath} {entry} {offset} {args.samples} {apk}{suffix}")
+                lines = text.splitlines()
+                runs[label] = parse_run("\n".join(l for l in lines if not l.startswith("OB_PROFILE ")), arm, args.samples)
+                if args.profile:
+                    stages = {}
+                    for line in lines:
+                        if line.startswith("OB_PROFILE "):
+                            _, slot, count, *times = line.split()
+                            stages[slot] = [int(count), *map(int, times)]
+                    runs[label]["stage_totals_ns"] = stages
+            report["rounds"].append(dict(offset=offset, runs=runs))
+            print(f"Round {r+1}/{args.rounds}", flush=True)
+    finally:
+        # The device-side path is a private, newly created random directory.
+        sh(f"rm -rf {workspace}")
+    args.output.parent.mkdir(exist_ok=True, parents=True)
+    return report
+
+
+def measure(args):
+    files = {"standalone.dex": BUILD/"standalone/classes.dex",
+             "arm.apk": BUILD/"arm.apk", "x64.apk": BUILD/"x64.apk"}
     with tempfile.TemporaryDirectory() as tmp:
         for apk, abi in (("arm", "arm64-v8a"), ("x64", "x86_64")):
             lib = Path(tmp)/apk
@@ -69,53 +118,9 @@ def measure(args):
             else:
                 require(driver == dex, "Java driver differs across ABIs")
             files[abi+"/libobwork.so"] = lib
-        hashes = {name:sha(path) for name, path in files.items()}
-        workspace = "/data/local/tmp/ob-p1-" + uuid4().hex
-        cwd = f"cd {workspace} && "
-        report = dict(format=1, environment="standalone-art", api=int(sh("getprop ro.build.version.sdk")),
-                      cpus=int(sh("nproc")), check_jni=args.check_jni, pinned_cpu=1, profile=args.profile,
-                      sha256=hashes, calls={k:v[0] for k,v in CASES.items()},
-                      warmups=6, samples=args.samples, rounds=[])
-        sh("umask 077 && mkdir "+workspace)
-        try:
-            sh(cwd+"mkdir arm64-v8a x86_64 "+" ".join(labels)+" && "
-               "cp /apex/com.android.art/bin/dalvikvm64 . && chmod 500 dalvikvm64")
-            for name, path in files.items():
-                adb("push", str(path), workspace+"/"+name)
-                require(sh(cwd+"sha256sum "+name).split()[0] == hashes[name], "file mismatch")
-            for r in range(args.rounds):
-                offset = r % len(CASES)
-                order = labels[r % len(labels):]+labels[:r % len(labels)]
-                if r // len(labels) % 2:
-                    order.reverse()
-                runs = {}
-                for label in order:
-                    arm = label != "native"
-                    apk, abi = ("arm", "arm64-v8a") if arm else ("x64", "x86_64")
-                    flags = "-Xcheck:jni " if args.check_jni else ""
-                    if arm:
-                        flags += "-Xforce-nb-testing -XX:NativeBridge=libopenbridge.so "
-                    text = sh(cwd+f"export LD_LIBRARY_PATH={workspace}/{label} && "
-                              f"exec taskset 2 ./dalvikvm64 {flags}-Djava.library.path={workspace}/{abi} "
-                              f"-cp {workspace}/standalone.dex:{workspace}/{apk}.apk "
-                              f"ob.Standalone {offset} {args.samples} {apk}")
-                    lines = text.splitlines()
-                    runs[label] = parse("\n".join(l for l in lines if not l.startswith("OB_PROFILE ")), arm, args.samples)
-                    if args.profile:
-                        stages = {}
-                        for line in lines:
-                            if line.startswith("OB_PROFILE "):
-                                _, slot, count, *times = line.split()
-                                stages[slot] = [int(count), *map(int, times)]
-                        runs[label]["stage_totals_ns"] = stages
-                report["rounds"].append(dict(offset=offset, runs=runs))
-                print(f"Round {r+1}/{args.rounds}", flush=True)
-        finally:
-            # The device-side path is a private, newly created random directory.
-            sh(f"rm -rf {workspace}")
-    args.output.parent.mkdir(exist_ok=True, parents=True)
+        report = run_art(args, files, {k:v[0] for k,v in CASES.items()}, 6, len(CASES), "ob.Standalone", parse)
     args.output.write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
-    for label in labels:
+    for label in report["rounds"][0]["runs"]:
         print(label, {k:round(stats.median(stats.median(row["runs"][label]["batch_ns"][k])/n
                                            for row in report["rounds"]), 2) for k,n in report["calls"].items()})
 

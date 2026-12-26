@@ -8,6 +8,11 @@
 namespace ob::art {
 constexpr std::size_t max_region = 4096; // modified UTF-8 units and object-array elements
 constexpr std::size_t max_transfer = 4 * 1024 * 1024;
+#ifdef OB_DISABLE_JNI_BUFFERS
+constexpr std::size_t max_spare = 4096;
+#else
+constexpr std::size_t max_spare = 128 * 1024;
+#endif
 
 inline std::size_t primitive_bytes(jint count, std::size_t unit) {
     if (count < 0 || static_cast<std::size_t>(count) > max_transfer / unit)
@@ -50,25 +55,23 @@ class Buffers {
     static U64 next_address(std::size_t bytes) {
         // Addresses are coordinates in Machine, not host allocations.
         // Leave a gap between loans and never issue the same range twice.
-        static std::atomic<U64> cursor{0x1000000000000000ULL};
+        static std::atomic<U64> cursor{GuestServices::loan_begin};
         const U64 stride = ((bytes + 15) & ~U64(15)) + 16;
         U64 next = cursor.load(std::memory_order_relaxed);
         do {
-            if (next > 0x2000000000000000ULL - stride) throw AbiError("JNI buffer space exhausted");
+            if (next > GuestServices::loan_end - stride) throw AbiError("JNI buffer space exhausted");
         } while (!cursor.compare_exchange_weak(next, next + stride, std::memory_order_relaxed));
         return next;
     }
     const U64 id_ = next_id();
     std::size_t live_bytes_ = 0;
     std::vector<Byte>& spare_;
+    std::size_t& loan_region_;
     Loan first_{};
     std::vector<Loan> loans_;
-public:
-    explicit Buffers(std::vector<Byte>& spare) : spare_(spare) {}
-    U64 reference_base() const { return 0x7000000000000000ULL + (id_ << 16); }
 
-    template<class Fill>
-    U64 borrow_into(Machine& s, U64 type, bool writable, std::size_t length, Fill fill) {
+    template<class Init>
+    U64 map(Machine& s, U64 type, bool writable, std::size_t length, Init init) {
         const std::size_t bytes = std::max<std::size_t>(1, length);
         if (bytes > max_transfer || live_bytes_ + bytes > 2 * max_transfer)
             throw AbiError("JNI temporary buffer limit");
@@ -80,11 +83,9 @@ public:
         }
         const U64 address = next_address(bytes);
         Region region{address, writable, {}};
-        if (bytes <= spare_.capacity()) region.bytes.swap(spare_);
-        region.bytes.resize(bytes);
-        if (!fill(std::span<Byte>(region.bytes).first(length))) return 0;
+        jboolean copied = JNI_TRUE;
+        if (!init(region, copied)) return 0;
         if (s.x[2]) {
-            constexpr jboolean copied = JNI_TRUE;
             jni_copy_out(s, s.x[2], &copied, sizeof(copied));
         }
         if (!slot->ref) {
@@ -96,7 +97,50 @@ public:
         }
         *slot = {s.x[1], type, address, slot->region, length};
         live_bytes_ += bytes;
+        loan_region_ = slot->region;
         return address;
+    }
+
+public:
+    Buffers(std::vector<Byte>& spare, std::size_t& hint) : spare_(spare), loan_region_(hint) {}
+    U64 reference_base() const { return 0x7000000000000000ULL + (id_ << 16); }
+
+    template<class Fill>
+    U64 borrow_into(Machine& s, U64 type, bool writable, std::size_t length, Fill fill) {
+        return map(s, type, writable, length, [&](Region& region, jboolean&) {
+            const auto bytes = std::max<std::size_t>(1, length);
+            if (bytes <= spare_.capacity()) region.bytes.swap(spare_);
+            region.bytes.resize(bytes);
+            // Filled ranges replace every byte. Empty loans have a one-byte
+            // sentinel, which must not reveal data from the previous loan.
+            if (!length) region.bytes[0] = 0;
+            return fill(std::span<Byte>(region.bytes).first(length));
+        });
+    }
+
+    U64 borrow_chars(Machine& s, JNIEnv* env, jstring str, std::size_t bytes) {
+        // GetStringChars (never GetStringCritical) permits other JNI calls.
+        // A private strong reference survives PopLocalFrame and weak-ref GC.
+        // Both normal release and transaction unwinding destroy the temporary
+        // mapping on this thread, including with a pending Java exception.
+        struct StringLease final {
+            JNIEnv* env;
+            jstring ref;
+            const jchar* chars{};
+            StringLease(JNIEnv* e, jstring str) : env(e), ref(static_cast<jstring>(e->NewGlobalRef(str))) {}
+            ~StringLease() {
+                if (chars) env->ReleaseStringChars(ref, chars);
+                if (ref) env->DeleteGlobalRef(ref);
+            }
+        };
+        return map(s, 'T', false, bytes, [&](Region& region, jboolean& copied) {
+            auto loan = std::make_shared<StringLease>(env, str);
+            if (!loan->ref) return false;
+            loan->chars = env->GetStringChars(loan->ref, &copied);
+            if (!loan->chars) return false;
+            region.share(loan, {reinterpret_cast<const Byte*>(loan->chars), bytes});
+            return true;
+        });
     }
 
     U64 borrow(Machine& s, U64 type, bool writable, const void* data, std::size_t length) {
@@ -121,13 +165,19 @@ public:
         auto& region = s.regions.at(it->region);
         if (mode != JNI_ABORT) copy_back(region.view().first(it->bytes));
         if (mode == JNI_COMMIT) return;
-        live_bytes_ -= region.bytes.size();
-        if (region.bytes.capacity() <= 4096 && region.bytes.capacity() > spare_.capacity()) {
+        if (loan_region_ == it->region) loan_region_ = ~std::size_t{};
+        live_bytes_ -= region.view().size();
+        region.shared.reset();
+        region.shared_size = 0;
+        if (region.bytes.capacity() <= max_spare && region.bytes.capacity() > spare_.capacity()) {
+#ifdef OB_DISABLE_JNI_BUFFERS
             region.bytes.clear();
+#endif
             region.bytes.swap(spare_);
-        } else {
-            std::vector<Byte>{}.swap(region.bytes);
         }
+        // Another loan may already have populated the spare. Never map
+        // its old contents at the address that has just been released.
+        std::vector<Byte>{}.swap(region.bytes);
         it->address = 0;
     }
 };
