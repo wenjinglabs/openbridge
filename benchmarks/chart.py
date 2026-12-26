@@ -6,7 +6,7 @@ from statistics import median, quantiles
 
 HERE = Path(__file__).resolve().parent
 SERIES = {
-    "openbridge": ("OpenBridge 1.0", "AOSP", "#007464"),
+    "openbridge": ("OpenBridge", "AOSP", "#007464"),
     "houdini": ("LDPlayer 14", "libhoudini", "#AE4B10"),
     "google": ("Google APIs", "libndk_translation", "#3D56B6"),
 }

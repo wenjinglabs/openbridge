@@ -2,7 +2,11 @@
 
 [对比图](comparison.svg) · [中位数与四分位数](summary.md) · [原始数据](results.json) · [测试工作负载](android/work.c)
 
-这组测试回答一个具体问题。在同一台 x86-64 电脑上，Java 反复调用同一份 ARM64 代码，三种 Android 配置各要花多少时间？测试只覆盖 OpenBridge 1.0.0 能正确执行的五个小函数，未测试真实游戏、图形、长时间功耗、应用兼容率或完整模拟器的资源开销。
+这组测试回答一个具体问题。在同一台 x86-64 电脑上，Java 反复调用同一份 ARM64 代码，三种 Android 配置各要花多少时间？测试覆盖五个小函数，未测试真实游戏、图形、长时间功耗、应用兼容率或完整模拟器的资源开销。
+
+本轮使用 [d717732 的源码](https://github.com/wenjinglabs/openbridge/tree/d717732a3452ce6cb0cb96d876e48f8c510b5317/bridge) 构建插件。复现前请按 [构建说明](../docs/BUILD.md) 运行 `./tools/build-art.ps1`。下载页中的 1.0.0 二进制对应[上轮数据](https://github.com/wenjinglabs/openbridge/blob/b93d2e3cf24494d07028e079983eac74213ab480/benchmarks/summary.md)。两轮使用相同的两个 APK，版本间变化来自分开进行的两轮测量，不能排除宿主机负载的影响。
+
+新版本复用 JNI 基础类型检查所需的类引用和小型缓冲区，对齐的数组区域可以直接复制。JIT 识别到成对加载、逐元素加减、写回的特定 NEON 循环时，会一次检查整段地址和执行预算。这里的数组测试恰好使用这种指令序列。其他编译器生成的循环、不同长度、非对齐缓冲区或其他 JNI 接口可能得到不同结果。
 
 ## 环境
 
@@ -10,11 +14,13 @@ Windows 11 x64（build 26300），Intel Core Ultra 7 270K Plus。每个实例分
 
 | 图中列名 | 系统与运行环境 | ARM64 应用进程实际映射的库 |
 | --- | --- | --- |
-| OpenBridge 1.0 | Android Emulator，Android 16 AOSP x86_64 rev 2，build 13818094，集成 1.0.0 插件 | `libopenbridge.so` |
+| OpenBridge | Android Emulator，Android 16 AOSP x86_64 rev 2，build 13818094，集成 d717732 插件 | `libopenbridge.so` |
 | LDPlayer 14 | 雷电模拟器 14.0.28.0，新建的 Android 14 x86_64 实例 | `libhoudini.so` |
 | Google APIs | Android Emulator，Android 16 Google APIs x86_64 rev 7，build 13894323 | `libndk_translation.so` |
 
-这是三套实际环境的对照。库名来自系统属性及应用自身的映射记录，具体二进制由 [SHA-256](results.json) 标识。测试没有替换雷电或 Google 镜像自带的库。Android 版本、ART、系统服务、缓存和虚拟化实现均可影响结果。举例来说，连原生 x86-64 对照的进程 PSS 都分别为 5.38、20.29 和 4.48 MiB。不能把环境间的差额归因于转译库。
+这是三套实际环境的对照。库名来自系统属性及应用自身的映射记录，具体二进制由 [SHA-256](results.json) 标识。测试没有替换雷电或 Google 镜像自带的库。Android 版本、ART、系统服务、缓存和虚拟化实现均可影响结果。原生 x86-64 对照的进程 PSS 分别为 5.43、16.24 和 4.77 MiB。不能把环境间的差额归因于转译库。
+
+本轮 Google 组波动较大。例如 4 KiB 字节数组的 P25–P75 为 744–1,092 ns，上轮为 620–647 ns。同一组的桥库和测试 APK 哈希均未改变。请结合[完整分布](summary.md)阅读中位数。OpenBridge 本轮的 xorshift 耗时比上轮高约 3.2%，并非每项都比上轮快。
 
 ## 测量与校验
 
@@ -32,7 +38,7 @@ Windows 11 x64（build 26300），Intel Core Ultra 7 270K Plus。每个实例分
 | 4 KiB bytes | 1,025 | JNI Region 读出 4,096 个字节，每个加 3，再全部写回 |
 | 4 KiB floats | 1,025 | JNI Region 读出 1,024 个单精度数，每个加 0.25，再全部写回 |
 
-**Load + first JNI** 从已经运行的应用进程调用 `System.loadLibrary` 开始，至第一次 JNI 架构检查返回。实例已启动，安装及试跑在正式测量前完成，未清空系统缓存。桥的初始化可能在计时前完成，也可能延迟到后续调用。雷电这项的中位数为 23.22 ms，单轮最高为 384.47 ms。
+**Load + first JNI** 从已经运行的应用进程调用 `System.loadLibrary` 开始，至第一次 JNI 架构检查返回。实例已启动，安装及试跑在正式测量前完成，未清空系统缓存。桥的初始化可能在计时前完成，也可能延迟到后续调用。
 
 **Process PSS** 使用 [Android Debug.getPss()](https://developer.android.com/reference/android/os/Debug#getPss()) 记录进程按比例分摊共享内存后的占用。加载前记录一次，完成测试、请求 GC 并等待 100 ms 后再记录一次。图中仅展示后一次的中位数，单位 MiB。GC 完成时间没有保证，该读数也不代表峰值。
 
