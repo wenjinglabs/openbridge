@@ -8,7 +8,18 @@ OpenBridge 让 x86-64 主机执行一部分 ARM64 用户态代码。Windows 版�
 
 **适用范围**　1.0.0 是首个开发者发行版。使用自制 ARM64 测试库在 Windows x64 和 Android 16 x86_64 上验证。尚未验证通用 APK、游戏、ARM32 或完整系统库兼容性。只运行可信输入，进程内 JIT 不提供安全沙箱。
 
-## OpenBridge 2.0 第二阶段
+## OpenBridge 2.0 开发版与雷电 Houdini 的 8 项实测
+
+在同一台电脑上运行相同的 ARM64 测试包，OpenBridge P3 读取短字符串长度和首尾码元的吞吐是雷电的 **5.40 倍**。4 KiB 字节数组和浮点数组读写分别达到 **2.77 倍**和 **2.95 倍**。这三项各测了 60 轮，每轮 OpenBridge 用时都更短。
+
+[![OpenBridge P3 相对雷电 Houdini 的吞吐。整数加法 6.59 倍，固定移位与异或 15.61 倍，短字符串 5.40 倍，字节数组 2.77 倍，浮点数组 2.95 倍。调色约持平，zlib 压缩 0.17 倍，解压 0.66 倍。](benchmarks/p3-preview/openbridge-vs-ldplayer.png)](benchmarks/p3-preview/README.md)
+
+像素调色基本持平，zlib 压缩和解压仍落后。两边使用不同版本的 Android，结果包含运行时和调度差异，无法推算游戏帧率。**图中测试的是 P3 开发版，公开源码仍在第二阶段，1.0.0 下载包不含 P3 优化。**
+
+[一分钟运行示例](#一分钟验证) · [测试方法和完整表格](benchmarks/p3-preview/README.md) · [下载逐批计时 CSV](benchmarks/p3-preview/timings.csv)
+
+<details>
+<summary>OpenBridge 2.0 第二阶段 · 与第一阶段和原生 x86-64 对比</summary>
 
 **短字符串访问耗时下降 41.6%，两项 4 KiB 数组读写分别下降 14.5% 和 8.2%。** 在两台 Android 16 实例间交换[第一阶段](https://github.com/wenjinglabs/openbridge/tree/9171fb6b991441265805cc8ce14131aa2f05df26)与[第二阶段](https://github.com/wenjinglabs/openbridge/tree/205082fce46c7bd16024cc081c9311325ea64900)插件，跑了 40 轮、160 个应用进程。每项都有同源 x86-64 对照。整数循环达到原生吞吐的 **96.3%**，短字符串和两种数组仍为 **38.1%–42.3%**。
 
@@ -19,6 +30,8 @@ OpenBridge 让 x86-64 主机执行一部分 ARM64 用户态代码。Windows 版�
 插件增大 7,376 字节。测试结束时应用进程 PSS 中位数增加 82 KiB。以上均为 JNI 微基准，无法推算游戏帧率或整机性能。**下载页的 1.0.0 保持不变。**
 
 [测试方法与结论](benchmarks/PHASE2.md) · [原始数据和开关对照](benchmarks/phase2/summary.md) · [正确性验证](benchmarks/phase2/validation.md) · [第一阶段报告](benchmarks/PHASE1.md) · [架构设计](docs/OPENBRIDGE-2.md) · [开发计划](docs/OPENBRIDGE-2-PLAN.md)
+
+</details>
 
 <details>
 <summary>1.x 历史测试 · 与雷电 Houdini 和 Google 的对照</summary>
