@@ -106,3 +106,11 @@ ctest --test-dir build-host --output-on-failure
 ## License
 
 OpenBridge is distributed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for component and binary distribution notes.
+
+## Acknowledgements · 致谢
+
+Thanks to Cloudflare, Inc. for the credits we received through [Cloudflare for Startups](https://www.cloudflare.com/startups/). We use Cloudflare to protect our web tools.
+
+感谢 Cloudflare 创业计划提供的云服务额度，以及 Cloudflare 对我们在线工具网站的防护。
+
+<a href="https://www.cloudflare.com/startups/"><img src="./docs/assets/cloudflare-web-badge.png" width="160" alt="Our web tools are protected by Cloudflare"></a>
